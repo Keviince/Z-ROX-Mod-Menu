@@ -209,6 +209,117 @@ def resolve_google_fonts_urls() -> dict[str, str]:
     return urls
 
 
+HAXE_SUPPORTED_CMAP_FORMATS = {0, 4, 6, 12}
+
+
+def sfnt_checksum(data: bytes) -> int:
+    pad = (-len(data)) % 4
+    padded = data + (b"\x00" * pad)
+    count = len(padded) // 4
+    return sum(struct.unpack(f">{count}I", padded)) & 0xFFFFFFFF
+
+
+def cmap_subtable_formats(data: bytes, cmap_offset: int, cmap_len: int) -> list[tuple[int, int, int, int]]:
+    cmap = data[cmap_offset : cmap_offset + cmap_len]
+    if len(cmap) < 4:
+        raise ValueError("Truncated cmap table")
+    _ver, num_subtables = struct.unpack(">HH", cmap[:4])
+    out: list[tuple[int, int, int, int]] = []
+    for i in range(num_subtables):
+        pos = 4 + i * 8
+        pid, eid, sub_off = struct.unpack(">HHI", cmap[pos : pos + 8])
+        if sub_off + 2 > len(cmap):
+            raise ValueError(f"cmap subtable ({pid}, {eid}) offset {sub_off} out of range")
+        fmt = struct.unpack(">H", cmap[sub_off : sub_off + 2])[0]
+        out.append((pid, eid, fmt, sub_off))
+    return out
+
+
+def strip_unsupported_cmap_subtables(data: bytes) -> tuple[bytes, list[int]]:
+    """Strip cmap subtables unsupported by Haxe 4 (e.g. format 14) and rebuild SFNT."""
+    sfnt_version, tables = read_ttf_tables(data)
+    if "cmap" not in tables or "head" not in tables:
+        raise ValueError("Missing required cmap or head table")
+    cmap_off, cmap_len = tables["cmap"]
+    cmap = data[cmap_off : cmap_offset_end(cmap_off, cmap_len)]
+    ver, _ = struct.unpack(">HH", cmap[:4])
+    subtables = cmap_subtable_formats(data, cmap_off, cmap_len)
+    removed = sorted({fmt for _, _, fmt, _ in subtables if fmt not in HAXE_SUPPORTED_CMAP_FORMATS})
+    if not removed:
+        return data, []
+
+    kept = [(pid, eid, fmt, sub_off) for pid, eid, fmt, sub_off in subtables if fmt in HAXE_SUPPORTED_CMAP_FORMATS]
+    if not kept:
+        raise ValueError("No Haxe-supported cmap subtables remain after stripping")
+
+    kept.sort(key=lambda item: (item[0], item[1]))
+    dir_size = 4 + 8 * len(kept)
+    payloads: list[bytes] = []
+    new_off_map: dict[int, int] = {}
+    cur_payload_off = dir_size
+    for _pid, _eid, fmt, sub_off in kept:
+        if sub_off in new_off_map:
+            continue
+        if fmt in (0, 4, 6):
+            sub_len = struct.unpack(">H", cmap[sub_off + 2 : sub_off + 4])[0]
+        elif fmt == 12:
+            sub_len = struct.unpack(">I", cmap[sub_off + 4 : sub_off + 8])[0]
+        else:
+            raise ValueError(f"Unexpected cmap format {fmt}")
+        chunk = cmap[sub_off : sub_off + sub_len]
+        if len(chunk) != sub_len:
+            raise ValueError(f"Truncated cmap format {fmt} subtable at {sub_off}")
+        new_off_map[sub_off] = cur_payload_off
+        payloads.append(chunk)
+        cur_payload_off += sub_len
+
+    new_cmap = bytearray(struct.pack(">HH", ver, len(kept)))
+    for pid, eid, _fmt, sub_off in kept:
+        new_cmap.extend(struct.pack(">HHI", pid, eid, new_off_map[sub_off]))
+    for chunk in payloads:
+        new_cmap.extend(chunk)
+
+    table_blobs: dict[bytes, bytes] = {}
+    for tag, (off, length) in tables.items():
+        table_blobs[tag.encode("ascii")] = data[off : off + length]
+    table_blobs[b"cmap"] = bytes(new_cmap)
+
+    head_ba = bytearray(table_blobs[b"head"])
+    head_ba[8:12] = b"\x00\x00\x00\x00"
+    table_blobs[b"head"] = bytes(head_ba)
+
+    sorted_tags = sorted(table_blobs.keys())
+    n_tbl = len(sorted_tags)
+    entry_selector = n_tbl.bit_length() - 1 if n_tbl > 0 else 0
+    search_range = (1 << entry_selector) * 16
+    range_shift = n_tbl * 16 - search_range
+    header = struct.pack(">IHHHH", sfnt_version, n_tbl, search_range, entry_selector, range_shift)
+
+    cur_off = 12 + 16 * n_tbl
+    dir_entries: list[bytes] = []
+    padded_tables: list[bytes] = []
+    head_file_off = None
+    for tag in sorted_tags:
+        raw_tbl = table_blobs[tag]
+        pad = (-len(raw_tbl)) % 4
+        padded = raw_tbl + (b"\x00" * pad)
+        if tag == b"head":
+            head_file_off = cur_off
+        dir_entries.append(struct.pack(">4sIII", tag, sfnt_checksum(raw_tbl), cur_off, len(raw_tbl)))
+        padded_tables.append(padded)
+        cur_off += len(padded)
+
+    assert head_file_off is not None
+    full = bytearray(header + b"".join(dir_entries) + b"".join(padded_tables))
+    adj = (0xB1B0AFBA - sfnt_checksum(full)) & 0xFFFFFFFF
+    full[head_file_off + 8 : head_file_off + 12] = struct.pack(">I", adj)
+    return bytes(full), removed
+
+
+def cmap_offset_end(off: int, length: int) -> int:
+    return off + length
+
+
 def read_ttf_tables(data: bytes) -> tuple[int, dict[str, tuple[int, int]]]:
     if len(data) < 12:
         raise ValueError("File too small to be a TrueType font")
@@ -298,11 +409,16 @@ def verify_ttf(path: Path, required_cps: set[int]) -> list[int]:
         if req_tbl not in tables:
             raise ValueError(f"{path.name} missing required TrueType table '{req_tbl}'")
     cmap_off, cmap_len = tables["cmap"]
+    subtables = cmap_subtable_formats(data, cmap_off, cmap_len)
+    unsupported = sorted({fmt for _, _, fmt, _ in subtables if fmt not in HAXE_SUPPORTED_CMAP_FORMATS})
+    if unsupported:
+        raise ValueError(f"{path.name} contains cmap format(s) unsupported by Haxe 4: {unsupported}")
+    formats = sorted({fmt for _, _, fmt, _ in subtables})
     mapped = parse_cmap(data, cmap_off, cmap_len)
     missing = sorted(cp for cp in required_cps if cp not in mapped)
     print(
         f"[verify] {path.name}: {len(data):,} bytes, sfnt=0x{sfnt_ver:08X}, "
-        f"tables={len(tables)} (glyf+cmap ok), missing={len(missing)}"
+        f"tables={len(tables)} (glyf+cmap ok, cmap formats={formats}), missing={len(missing)}"
     )
     return missing
 
@@ -317,9 +433,15 @@ def download_fonts(force: bool = False) -> None:
         need = force or not path.exists()
         if not need:
             try:
-                _, tables = read_ttf_tables(path.read_bytes())
+                raw = path.read_bytes()
+                _, tables = read_ttf_tables(raw)
                 if "glyf" not in tables or "cmap" not in tables:
                     need = True
+                else:
+                    cleaned, removed = strip_unsupported_cmap_subtables(raw)
+                    if removed:
+                        path.write_bytes(cleaned)
+                        print(f"[sanitize] {path.name}: stripped cmap format(s) {removed} ({len(cleaned):,} bytes)")
             except Exception:
                 need = True
         if need:
@@ -328,8 +450,10 @@ def download_fonts(force: bool = False) -> None:
             _, tables = read_ttf_tables(data)
             if "glyf" not in tables or "cmap" not in tables:
                 raise RuntimeError(f"Downloaded font for {label} is not a valid TrueType font")
+            data, removed = strip_unsupported_cmap_subtables(data)
             path.write_bytes(data)
-            print(f"[saved] {path} ({len(data):,} bytes)")
+            extra = f", stripped cmap format(s) {removed}" if removed else ""
+            print(f"[saved] {path} ({len(data):,} bytes{extra})")
         else:
             print(f"[cached] {path.name} already present and valid")
 
