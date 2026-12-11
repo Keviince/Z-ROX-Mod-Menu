@@ -732,7 +732,7 @@ impl Runtime {
         if mr.failed {
             // The menu can't be drawn: don't let an invisible menu take the keyboard.
             crate::log!("menu: not opened, it can't be shown (see the earlier `menu:` line)");
-            let _ = game.notify("Z-ROX: the menu can't be shown in this game build");
+            let _ = game.notify("Z-ROX: 当前游戏版本无法显示菜单");
             return;
         }
         match mr.handler.open(&game) {

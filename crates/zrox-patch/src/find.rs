@@ -70,7 +70,7 @@ fn candidates(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 
 /// Full check of one file; `Err` says why it is not usable.
 fn check(p: &Path) -> Result<(), String> {
-    let bytes = std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+    let bytes = std::fs::read(p).map_err(|e| format!("无法读取 {}: {e}", p.display()))?;
     check_game(&bytes, &SUPPORTED)
         .map(drop)
         .map_err(|e| format!("{}: {e}", p.display()))
@@ -80,7 +80,7 @@ fn check(p: &Path) -> Result<(), String> {
 /// opening a file picker dialog.
 pub fn find_local() -> Option<PathBuf> {
     let roots = roots();
-    println!("looking for {} in:", SUPPORTED.name);
+    println!("正在以下目录查找 {}:", SUPPORTED.name);
     for r in &roots {
         println!("  {}", r.display());
     }
@@ -91,7 +91,7 @@ pub fn find_local() -> Option<PathBuf> {
     for p in &found {
         match check(p) {
             Ok(()) => return Some(p.clone()),
-            Err(e) => println!("  skipped {e}"),
+            Err(e) => println!("  已跳过 {e}"),
         }
     }
     None
@@ -100,9 +100,9 @@ pub fn find_local() -> Option<PathBuf> {
 /// Validates a user-chosen file as the supported game executable.
 pub fn validate_game(p: &Path) -> Result<(), String> {
     if !is_exe(p) {
-        return Err(format!("{} is not an .exe file. Pick the game executable.", p.display()));
+        return Err(format!("{} 不是 .exe 文件，请选择游戏主程序。", p.display()));
     }
-    check(p).map_err(|e| format!("{e} — this patcher supports {} only.", SUPPORTED.name))
+    check(p).map_err(|e| format!("{e} — 当前仅支持 {}。", SUPPORTED.name))
 }
 
 /// Finds the game, or asks for it. `Err` when there is none and the user picked nothing usable.
@@ -111,18 +111,18 @@ pub fn game() -> Result<PathBuf, String> {
         return Ok(p);
     }
     let roots = roots();
-    println!("not found here; pick the game executable.");
+    println!("当前目录未找到游戏文件，请手动选择游戏主程序 (.exe)。");
     let mut start = roots.first().cloned();
     loop {
         let Some(p) = pick(start.as_deref()) else {
-            return Err(format!("no game executable chosen (the patcher supports {} only)", SUPPORTED.name));
+            return Err(format!("未选择游戏主程序（仅支持 {}）", SUPPORTED.name));
         };
         if !is_exe(&p) {
-            alert(&format!("{} is not an .exe file. Pick the game executable.", p.display()));
+            alert(&format!("{} 不是 .exe 文件，请选择游戏主程序。", p.display()));
         } else {
             match check(&p) {
                 Ok(()) => return Ok(p),
-                Err(e) => alert(&format!("{e}\n\nThis patcher supports {} only. Pick another file.", SUPPORTED.name)),
+                Err(e) => alert(&format!("{e}\n\n当前仅支持 {}，请重新选择文件。", SUPPORTED.name)),
             }
         }
         start = p.parent().map(Path::to_path_buf);
@@ -190,8 +190,8 @@ mod win {
 
     pub fn pick(start: Option<&Path>) -> Option<PathBuf> {
         // Only .exe files are listed; the file name is checked again by the caller.
-        let filter: Vec<u16> = "Game executable (*.exe)\0*.exe\0\0".encode_utf16().collect();
-        let title = wide("Z-ROX: pick the game executable");
+        let filter: Vec<u16> = "游戏主程序 (*.exe)\0*.exe\0\0".encode_utf16().collect();
+        let title = wide("Z-ROX: 请选择游戏主程序 (.exe)");
         let dir = start.map(wide);
         let def_ext = wide("exe");
         let mut file = vec![0u16; 32 * 1024];

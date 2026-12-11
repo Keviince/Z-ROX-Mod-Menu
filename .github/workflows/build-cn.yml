@@ -1,0 +1,198 @@
+name: Build & Release Z-ROX CN
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "同时创建/更新 GitHub Release"
+        type: boolean
+        default: false
+      release_tag:
+        description: "手动发布 Release 使用的标签名"
+        type: string
+        default: "v0.2.7-cn.1"
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (Z-ROX CN)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute build & release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+            $shouldRelease = "true"
+            $tag = "${{ github.ref_name }}"
+          } elseif ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.publish_release }}" -eq "true") {
+            $shouldRelease = "true"
+            $tag = "${{ inputs.release_tag }}".Trim()
+            if (-not $tag) { $tag = "v0.2.7-cn.1" }
+          } else {
+            $shouldRelease = "false"
+            $tag = "dev-$shortSha"
+          }
+          "should_release=$shouldRelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "short_sha=$shortSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Release metadata: should_release=$shouldRelease, tag=$tag, sha=$shortSha"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Haxe 4.3.7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "$env:RUNNER_TEMP\haxe-4.3.7-win64.zip"
+          $dest = "$env:RUNNER_TEMP\haxe"
+          Invoke-WebRequest -Uri "https://github.com/HaxeFoundation/haxe/releases/download/4.3.7/haxe-4.3.7-win64.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $haxeExe = Get-ChildItem -Path $dest -Filter "haxe.exe" -Recurse | Select-Object -First 1
+          if (-not $haxeExe) { throw "haxe.exe not found after extracting archive" }
+          $haxeDir = $haxeExe.DirectoryName
+          $haxeDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "HAXE_STD_PATH=$(Join-Path $haxeDir 'std')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $haxeExe.FullName --version
+
+      - name: Install Rust toolchain (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            mods/examples/trainer/target
+            mods/hotload/target
+            mods/examples/kbm/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build Chinese Scaleform menu (menu.gfx)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          ./crates/zrox/menu/build.ps1
+
+      - name: Build mods and Z-ROX executables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($m in @("mods/examples/trainer", "mods/hotload", "mods/examples/kbm")) {
+            Push-Location $m
+            try {
+              cargo build --release
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Pop-Location
+            }
+          }
+          cargo build --release -p zrox-patch -p zrox-inject
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run workspace unit tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package release bundle & checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = "dist/Z-ROX-CN"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item "target/release/Z-ROX.exe" $dist
+          Copy-Item "target/release/zrox-patch.exe" $dist
+          Copy-Item "crates/zrox/menu/menu.gfx" $dist
+          Copy-Item "README-CN.md" $dist
+          Copy-Item "LICENSE" $dist
+          if (Test-Path "crates/zrox/menu/NotoSansSC-OFL.txt") {
+            Copy-Item "crates/zrox/menu/NotoSansSC-OFL.txt" $dist
+          }
+          $zipPath = "dist/Z-ROX-CN-win64.zip"
+          Compress-Archive -Path "$dist\*" -DestinationPath $zipPath -Force
+
+          $hashItems = @(
+            @{ Path = $zipPath; Name = "Z-ROX-CN-win64.zip" },
+            @{ Path = "$dist/Z-ROX.exe"; Name = "Z-ROX.exe" },
+            @{ Path = "$dist/zrox-patch.exe"; Name = "zrox-patch.exe" }
+          )
+          $lines = foreach ($item in $hashItems) {
+            $h = (Get-FileHash -Path $item.Path -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($item.Name)"
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path "dist").Path "SHA256SUMS.txt"), $lines, $utf8NoBom)
+
+          $noteLines = @(
+            '# Z-ROX 简体中文增强版 `${{ steps.meta.outputs.tag }}`'
+            ''
+            '基于上游 `x225franc/Z-ROX-Mod-Menu`（提交 `${{ steps.meta.outputs.short_sha }}`）构建的 **GTA VI** 离线单机简体中文增强版修改器。'
+            ''
+            '## 本版特性'
+            '- **全菜单与注入器简体中文化**：涵盖主菜单、角色属性、载具/武器/世界控制、潜行与通缉、角色与载具增强、25 个快捷传送点、保险箱密码表，以及 Windows UTF-8 控制台与文件选择弹窗。'
+            '- **保留英文搜索兼容**：刷出载具页面保留载具与厂商英文原名，可继续通过键盘输入英文字母快速搜车。'
+            '- **内置思源黑体（Noto Sans SC）精准字库**：菜单 `menu.gfx` 已嵌入汉化所需的全部思源黑体字形，游戏内不显示方块字。'
+            ''
+            '## 使用方法'
+            '1. 先按平常方式启动游戏（兼容 VIctory / Larp 构建）。'
+            '2. 下载并运行 **`Z-ROX.exe`**（或解压 **`Z-ROX-CN-win64.zip`** 后运行）。'
+            '3. 注入成功后进入游戏，按 **`F4`** 或手柄 **`RB + 方向键左`** 打开中文菜单。'
+            ''
+            '## SHA-256 校验值'
+            '```text'
+          ) + $lines + @(
+            '```'
+            ''
+            '> **免责声明**：仅限单机模式使用，切勿用于联机环境；使用前请备份存档。源码遵循 GPL-3.0-or-later，内嵌字体遵循 SIL OFL 1.1。'
+          )
+          [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path "dist").Path "RELEASE_NOTES.md"), $noteLines, $utf8NoBom)
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Z-ROX-CN-win64
+          path: |
+            dist/Z-ROX-CN/Z-ROX.exe
+            dist/Z-ROX-CN/zrox-patch.exe
+            dist/Z-ROX-CN/menu.gfx
+            dist/Z-ROX-CN-win64.zip
+            dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Z-ROX 简体中文增强版 ${{ steps.meta.outputs.tag }}
+          body_path: dist/RELEASE_NOTES.md
+          make_latest: true
+          files: |
+            dist/Z-ROX-CN-win64.zip
+            dist/Z-ROX-CN/Z-ROX.exe
+            dist/Z-ROX-CN/zrox-patch.exe
+            dist/SHA256SUMS.txt

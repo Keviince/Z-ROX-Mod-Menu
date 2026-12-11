@@ -6,24 +6,34 @@
 //! image sits), then, with every game thread paused and none inside the bytes it changes, writes
 //! the hook into the game's code. Nothing on disk changes.
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetConsoleOutputCP(wCodePageID: u32) -> i32;
+}
+
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Z-ROX runs on Windows only");
+    eprintln!("Z-ROX 仅支持在 Windows 系统上运行");
 }
 
 #[cfg(windows)]
 fn main() {
+    // 切换控制台输出代码页为 UTF-8，避免简体中文 Windows 下中文输出乱码。
+    unsafe {
+        SetConsoleOutputCP(65001);
+    }
     let code = match win::run() {
         Ok(msg) => {
             println!("\n{msg}");
             0
         }
         Err(e) => {
-            println!("\nZ-ROX: {e}");
+            println!("\nZ-ROX 错误: {e}");
             1
         }
     };
-    println!("\n(this window closes in 10 seconds)");
+    println!("\n(此窗口将在 10 秒后自动关闭)");
     std::thread::sleep(std::time::Duration::from_secs(10));
     std::process::exit(code);
 }
@@ -68,16 +78,16 @@ mod win {
     }
 
     pub fn run() -> Result<String, String> {
-        println!("Z-ROX trainer injector");
-        println!("waiting for the game to run (start it with any build)...");
+        println!("Z-ROX 汉化版修改器注入器");
+        println!("正在等待游戏运行（请先使用任意 VIctory / Larp 构建启动游戏）...");
         let (pid, process, base) = wait_for_game(SUPPORTED.timestamp, SUPPORTED.size_of_image);
-        println!("found the game in process {pid} at {base:#x}");
+        println!("已检测到游戏进程 PID {pid}，镜像基址 {base:#x}");
         // The game file the build started (its command line names it), else one found or picked.
         let game = match game_from_command_line(process) {
             Some(p) => p,
             None => zrox_patch::find::game()?,
         };
-        println!("game file: {}", game.display());
+        println!("游戏文件: {}", game.display());
         let first = link(&game, None)?;
         let result = place(process, base, &first).and_then(|at| {
             let rva = (at - base) as u32;
@@ -92,10 +102,10 @@ mod win {
     /// Links the built-in trainer alone (nothing from or into the game folder) as the patcher
     /// would, and takes out what goes into memory.
     fn link(game: &std::path::Path, section_rva: Option<u32>) -> Result<Link, String> {
-        let dll = zrox_patch::easy::default_mod().ok_or("this Z-ROX.exe carries no trainer")?;
+        let dll = zrox_patch::easy::default_mod().ok_or("当前 Z-ROX.exe 未内置修改器模块")?;
         let config = zrox_patch::config_text(&zrox_patch::easy::default_config()?).map_err(|e| e.0)?;
         let inputs = [zrox_patch::ModInput { name: "zrox-trainer".into(), dll, config }];
-        let exe = std::fs::read(game).map_err(|e| format!("cannot read {}: {e}", game.display()))?;
+        let exe = std::fs::read(game).map_err(|e| format!("无法读取 {}: {e}", game.display()))?;
         let (out, report) = zrox_patch::patch_mods_at(&exe, &inputs, &SUPPORTED, section_rva).map_err(|e| e.0)?;
         let pe = Pe::parse(&exe).map_err(|e| e.0)?;
         let out_pe = Pe::parse(&out).map_err(|e| e.0)?;
@@ -103,16 +113,16 @@ mod win {
             .sections
             .iter()
             .find(|s| s.name() == SECTION)
-            .ok_or("the linked file has no .zrox section")?;
+            .ok_or("链接结果中缺少 .zrox 区段")?;
         let raw = out
             .get(sec.raw_offset as usize..(sec.raw_offset + sec.raw_size) as usize)
-            .ok_or("the .zrox section runs past the file")?;
+            .ok_or(".zrox 区段超出文件范围")?;
         let mut section = raw.to_vec();
         section.resize(sec.virtual_size.max(sec.raw_size) as usize, 0);
         let hook_len = report.trampoline.map_or(5, |t| (t.relocated as usize).max(5));
         let hook_old = pe.bytes(&exe, report.hook_site, hook_len).map_err(|e| e.0)?.to_vec();
         let hook_new = out_pe.bytes(&out, report.hook_site, hook_len).map_err(|e| e.0)?.to_vec();
-        println!("linked {} mod(s): {} bytes, hook at {:#x}", report.mods.len(), section.len(), report.hook_site);
+        println!("已链接 {} 个模块: {} 字节，Hook 位于 {:#x}", report.mods.len(), section.len(), report.hook_site);
         Ok(Link {
             image_base: pe.image_base,
             size_of_image: pe.size_of_image,
@@ -286,12 +296,12 @@ mod win {
             }
             at = end.next_multiple_of(GRAIN);
         }
-        Err("no free memory near the game for the trainer; nothing was changed".into())
+        Err("游戏进程附近没有足够的空闲内存用于注入修改器，未做任何修改".into())
     }
 
     fn inject(process: HANDLE, base: usize, link: &Link) -> Result<String, String> {
         let site = base + link.hook_site as usize;
-        let now = read(process, site, link.hook_new.len()).ok_or("cannot read the game's code")?;
+        let now = read(process, site, link.hook_new.len()).ok_or("无法读取游戏内存中的代码")?;
         if now != link.hook_old {
             // An older copy hooked here: a jump out of the game image into its section. The new
             // copy takes the hook over; the old one stays in memory, no longer called.
@@ -301,9 +311,9 @@ mod win {
                 to >= base + link.size_of_image as usize
             };
             if !older {
-                return Err("the game's code at the hook is not what this game version should have; nothing was changed".into());
+                return Err("Hook 位置的游戏代码与当前支持版本不符，未做任何修改".into());
             }
-            println!("an older Z-ROX is in this game: replacing it (unload it from its menu first for a clean switch)");
+            println!("检测到游戏中已有旧版 Z-ROX，正在替换（建议先在旧版菜单中点击“卸载 Z-ROX”再切换）");
         }
         let at = base + link.section_rva as usize;
         // Rebase the section's pointers from the preferred base to where the game is.
@@ -319,14 +329,14 @@ mod win {
             VirtualAllocEx(process, at as *const c_void, section.len(), MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE)
         };
         if got as usize != at {
-            return Err(format!("could not get memory at {at:#x} in the game; nothing was changed"));
+            return Err(format!("无法在游戏进程 {at:#x} 处申请内存，未做任何修改"));
         }
         if !write(process, at, &section) {
-            return Err("could not write the trainer into the game's memory".into());
+            return Err("无法将修改器写入游戏内存".into());
         }
-        println!("trainer written at {at:#x} ({} bytes, {} pointers rebased)", section.len(), link.relocs.len());
+        println!("修改器已写入 {at:#x}（{} 字节，已重定位 {} 个指针）", section.len(), link.relocs.len());
         hook(process, site, link)?;
-        Ok("Z-ROX is in the game. Open the menu with F4 or RB + D-pad left.".into())
+        Ok("Z-ROX 已成功注入游戏！按 F4 或手柄 RB + 方向键左 打开菜单。".into())
     }
 
     /// Writes the hook with every game thread paused, none of them inside the bytes it changes.
@@ -351,11 +361,11 @@ mod win {
                     FlushInstructionCache(process, site as *const c_void, len);
                 }
                 resume_all(threads);
-                return if ok { Ok(()) } else { Err("could not write the hook into the game's code".into()) };
+                return if ok { Ok(()) } else { Err("无法将 Hook 写入游戏代码".into()) };
             }
             resume_all(threads);
             if Instant::now() > until {
-                return Err("a game thread stayed inside the hooked code; try again".into());
+                return Err("游戏线程长时间停留在 Hook 区域内，请重试".into());
             }
             std::thread::sleep(Duration::from_millis(5));
         }

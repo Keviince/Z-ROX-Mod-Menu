@@ -161,133 +161,133 @@ enum Item {
 }
 
 const STEALTH_ITEMS: &[Item] = &[
-    Item::Toggle(IGNORE, "Everyone ignores me", "Stealth: nobody reacts to you."),
-    Item::Action(Act::DropAggro, "Drop aggro now", "Clears law, witnesses, heat and calms hostile people nearby."),
-    Item::Toggle(FRIENDLY, "Friendly gangs", "All 15 gang factions respect you."),
-    Item::Toggle(SILENT, "Silent footsteps", "Nobody hears you walk."),
-    Item::Toggle(INVISIBLE, "Invisible", "You can't be seen."),
-    Item::Toggle(POLICE_OFF, "Police dispatch off", "The police are no longer sent."),
-    Item::Toggle(NO_REPORTS, "No crime reports", "Crimes are not reported."),
-    Item::Sub(WANTED, "Set wanted level", "Pick 0 to 6 stars."),
+    Item::Toggle(IGNORE, "所有人无视我", "潜行模式：无人会对你的行为作出反应。"),
+    Item::Action(Act::DropAggro, "立即清除仇恨", "清除通缉、目击者、警戒值，并安抚附近敌对人员。"),
+    Item::Toggle(FRIENDLY, "帮派全友好", "所有 15 个帮派势力都会对你保持友好。"),
+    Item::Toggle(SILENT, "静音脚步", "行走和奔跑不会发出脚步声。"),
+    Item::Toggle(INVISIBLE, "隐身模式", "其他角色无法看见你。"),
+    Item::Toggle(POLICE_OFF, "关闭警方派遣", "不再向你的位置派遣警力。"),
+    Item::Toggle(NO_REPORTS, "无犯罪举报", "你的犯罪行为不会被举报。"),
+    Item::Sub(WANTED, "设置通缉等级", "选择 0 至 6 星通缉等级。"),
 ];
 const PLAYER2_ITEMS: &[Item] = &[
-    Item::Action(Act::Resurrect, "Resurrect", "Brings you back if you're dead."),
-    Item::Toggle(ARMOUR, "Infinite body armour", "Every worn armour slot stays full."),
-    Item::Toggle(BREATH, "Infinite underwater breath", "Never run out of air."),
-    Item::Toggle(CARRY, "Carry everything", "No weapon slot limit."),
-    Item::Action(Act::Clean, "Clean player", "Blood, dirt, wetness and sweat off."),
-    Item::Sub(LOADOUT, "Weapon loadouts", "Equip a ready-made kit."),
-    Item::Toggle(DAMAGE, "Weapon damage multiplier", "Your current weapon hits harder."),
-    Item::Sub(DAMAGE_PAGE, "Damage multiplier value", "2x to 100x."),
-    Item::Sub(VISION_PAGE, "Vision mode", "Night vision and full bright."),
-    Item::Toggle(NO_SHAKE, "No camera shake", "Stops the camera from shaking."),
-    Item::Toggle(RADIO, "Mobile radio", "Radio while on foot."),
+    Item::Action(Act::Resurrect, "原地复活", "若角色已死亡则立即复活。"),
+    Item::Toggle(ARMOUR, "无限护甲", "所有已穿戴护甲槽位始终保持满值。"),
+    Item::Toggle(BREATH, "无限水下呼吸", "水下氧气永远不会耗尽。"),
+    Item::Toggle(CARRY, "全武器携带", "解除武器携带槽位数量限制。"),
+    Item::Action(Act::Clean, "清洁角色", "清除身上的血迹、污垢、水渍与汗迹。"),
+    Item::Sub(LOADOUT, "预设武器套装", "一键装备成套武器配置。"),
+    Item::Toggle(DAMAGE, "武器伤害倍率", "提高当前手持武器的伤害输出。"),
+    Item::Sub(DAMAGE_PAGE, "设置伤害倍率", "可选 2 倍至 100 倍伤害。"),
+    Item::Sub(VISION_PAGE, "视觉模式", "切换夜视仪与全亮视野模式。"),
+    Item::Toggle(NO_SHAKE, "关闭镜头晃动", "禁用爆炸或受击引起的镜头震动。"),
+    Item::Toggle(RADIO, "随身电台", "步行状态下也能收听车载电台。"),
 ];
 const VEHICLE2_ITEMS: &[Item] = &[
-    Item::Toggle(SEATBELT, "Seatbelt", "No fly-out, no knock-off."),
-    Item::Toggle(FUEL, "Infinite fuel", "The tank stays full."),
-    Item::Toggle(HOTWIRE, "Auto-hotwire & unlock", "Every vehicle you enter is open and started."),
-    Item::Toggle(ANTILOCK, "Anti-lockon & no explode on contact", "Missiles can't lock on; no blast on contact."),
-    Item::Toggle(TYRES, "Bulletproof tyres", "Tyres can't burst."),
-    Item::Toggle(REPAIR, "Auto-repair", "Repairs the vehicle every moment it is damaged."),
-    Item::Toggle(ACCEL, "Acceleration multiplier", "More pull from the engine."),
-    Item::Sub(ACCEL_PAGE, "Acceleration value", "1.5x to 10x."),
-    Item::Toggle(NOGRAV, "Vehicle no gravity", "The vehicle floats."),
-    Item::Sub(UPGRADE_PAGE, "Install upgrade", "Nitro, bulletproof windows, tint."),
+    Item::Toggle(SEATBELT, "安全带", "撞车不飞出车外，骑车不会被撞落。"),
+    Item::Toggle(FUEL, "无限燃油", "油箱始终保持满油状态。"),
+    Item::Toggle(HOTWIRE, "自动解锁并点火", "进入任意载具时自动解锁车门并免钥匙启动。"),
+    Item::Toggle(ANTILOCK, "防导弹锁定与防撞爆", "导弹无法锁定当前载具，碰撞不会直接爆炸。"),
+    Item::Toggle(TYRES, "防弹轮胎", "载具轮胎不会被击穿或爆胎。"),
+    Item::Toggle(REPAIR, "自动修复载具", "载具受损时自动实时修复。"),
+    Item::Toggle(ACCEL, "加速度倍率", "大幅提升载具引擎加速性能。"),
+    Item::Sub(ACCEL_PAGE, "设置加速倍率", "可选 1.5 倍至 10 倍加速。"),
+    Item::Toggle(NOGRAV, "载具无重力", "关闭当前载具重力，使其悬浮漂浮。"),
+    Item::Sub(UPGRADE_PAGE, "安装载具改装", "安装氮气加速、防弹车窗与深色车膜。"),
 ];
 const WORLD2_ITEMS: &[Item] = &[
-    Item::Sub(HOUR_PAGE, "Set time", "Pick the hour."),
-    Item::Action(Act::Lightning, "Force lightning flash", ""),
-    Item::Action(Act::RevealMap, "Reveal full map", "Clears the fog of war (takes a few seconds)."),
+    Item::Sub(HOUR_PAGE, "设置具体时间", "精确选择 00:00 至 23:00 的整点时间。"),
+    Item::Action(Act::Lightning, "触发闪电", "立即在天空中强制触发一次闪电。"),
+    Item::Action(Act::RevealMap, "显示全地图", "清除整个地图的战争迷雾（需等待几秒）。"),
 ];
 const TELEPORT_ITEMS: &[Item] = &[
-    Item::Action(Act::Forward(5.0), "Forward 5 m", ""),
-    Item::Action(Act::Forward(10.0), "Forward 10 m", ""),
-    Item::Action(Act::Forward(25.0), "Forward 25 m", ""),
-    Item::Action(Act::Forward(50.0), "Forward 50 m", ""),
-    Item::Action(Act::SavePosition, "Save current position", ""),
-    Item::Action(Act::GoSaved, "Teleport to saved position", ""),
-    Item::Action(Act::ShowCoords, "Show coordinates", "Shows where you are."),
-    Item::Sub(PRESET_PAGE, "Location presets", "Houses, districts, landmarks."),
+    Item::Action(Act::Forward(5.0), "向前传送 5 米", ""),
+    Item::Action(Act::Forward(10.0), "向前传送 10 米", ""),
+    Item::Action(Act::Forward(25.0), "向前传送 25 米", ""),
+    Item::Action(Act::Forward(50.0), "向前传送 50 米", ""),
+    Item::Action(Act::SavePosition, "保存当前位置", ""),
+    Item::Action(Act::GoSaved, "传送至已保存位置", ""),
+    Item::Action(Act::ShowCoords, "显示当前坐标", "在屏幕显示当前所在三维坐标。"),
+    Item::Sub(PRESET_PAGE, "预设传送地点", "安全屋、市区街区与著名地标。"),
 ];
 
-const WANTED_LEVELS: [&str; 7] = ["0 stars (clear)", "1 star", "2 stars", "3 stars", "4 stars", "5 stars", "6 stars"];
+const WANTED_LEVELS: [&str; 7] = ["0 星 (清除通缉)", "1 星", "2 星", "3 星", "4 星", "5 星", "6 星"];
 const LOADOUTS: [(&str, u32); 12] = [
-    ("SWAT Tactical (3 weapons)", 0xF2B974F6),
-    ("NOOSE Assault Kit", 0x224DB8CC),
-    ("NOOSE Sniper Kit", 0x4B3C2FFD),
-    ("NOOSE Shotgun Kit", 0x3D3FB981),
-    ("NOOSE SMG Kit", 0x19DA9F71),
-    ("Heavy LMG Kit", 0x2D58B65E),
-    ("Heavy Sniper Kit", 0x3EEA59B1),
-    ("RPG + Rifle Kit", 0x4153E663),
-    ("RPG Rocket Squad", 0x232CF73F),
-    ("Compact Grenade Launcher", 0x070D745D),
-    ("Military Rifle (2 weapons)", 0xF53D963E),
-    ("Street Melee Kit", 0x1A0BF2D0),
+    ("SWAT 战术套装 (3 把武器)", 0xF2B974F6),
+    ("NOOSE 突击套装", 0x224DB8CC),
+    ("NOOSE 狙击套装", 0x4B3C2FFD),
+    ("NOOSE 霰弹套装", 0x3D3FB981),
+    ("NOOSE 冲锋枪套装", 0x19DA9F71),
+    ("重型轻机枪套装", 0x2D58B65E),
+    ("重型狙击套装", 0x3EEA59B1),
+    ("RPG 与步枪套装", 0x4153E663),
+    ("RPG 火箭筒小队套装", 0x232CF73F),
+    ("紧凑型榴弹发射器", 0x070D745D),
+    ("军用步枪套装 (2 把武器)", 0xF53D963E),
+    ("街头近战套装", 0x1A0BF2D0),
 ];
 const DAMAGES: [(&str, f32); 5] =
-    [("2x damage", 2.0), ("5x damage", 5.0), ("10x damage (default)", 10.0), ("50x (one-shot)", 50.0), ("100x (max)", 100.0)];
+    [("2 倍伤害", 2.0), ("5 倍伤害", 5.0), ("10 倍伤害 (默认)", 10.0), ("50 倍 (一击必杀)", 50.0), ("100 倍 (最大)", 100.0)];
 const VISIONS: [&str; 5] =
-    ["Off", "Tactical night vision (filter)", "Night vision grade (filter)", "Full bright (+2 EV)", "Native night vision"];
+    ["关闭", "战术夜视滤镜", "夜视仪级滤镜", "全亮视野 (+2 EV)", "原生夜视模式"];
 const VISION_HASHES: [u32; 3] = [0x8655EAC1, 0x8074D52B, 0x44219129];
 const ACCELS: [(&str, f32); 5] =
-    [("1.5x (mild)", 1.5), ("2x (default)", 2.0), ("3x (strong)", 3.0), ("5x (extreme)", 5.0), ("10x (max)", 10.0)];
+    [("1.5 倍 (温和)", 1.5), ("2 倍 (默认)", 2.0), ("3 倍 (强劲)", 3.0), ("5 倍 (极速)", 5.0), ("10 倍 (最大)", 10.0)];
 const UPGRADES: [(&str, u32); 4] = [
-    ("Nitro boost kit A", 0x1B6F6504),
-    ("Nitro boost kit B", 0x587B20F4),
-    ("Bulletproof windows", 0xB8F23806),
-    ("Blackout window tint", 0xA4BAA01B),
+    ("氮气加速套件 A", 0x1B6F6504),
+    ("氮气加速套件 B", 0x587B20F4),
+    ("防弹车窗", 0xB8F23806),
+    ("全黑防窥车窗贴膜", 0xA4BAA01B),
 ];
 const PRESETS: [(&str, [f32; 3]); 25] = [
-    ("Jason's Keys house (Key Lento)", [-2349.55, -5535.81, 7.1]),
-    ("Bayside Apartments (Vice City)", [-383.37, 1343.63, 5.45]),
-    ("Pegassi Residences (penthouse)", [-12.13, -913.2, 185.37]),
-    ("Pegassi rooftop gym", [-9.59, -952.46, 198.38]),
-    ("Starlet Motel (Kelly County)", [-5339.51, 3505.03, 67.0]),
-    ("Watson Bay safehouse", [-4581.84, -2945.18, 2.4]),
-    ("Y Hotel (Ocean Beach)", [1960.78, 1572.1, 4.5]),
-    ("Vice City - Downtown", [-914.2, 90.51, 2.9]),
-    ("Vice Beach / Ocean Beach", [1916.43, 575.27, 3.5]),
-    ("Starfish Island", [590.47, 520.64, 3.0]),
-    ("Little Cuba", [-1211.92, -262.74, 14.9]),
-    ("Vice City Intl Airport (VCIA)", [-2336.67, -764.08, 10.1]),
-    ("Port Gellhorn - Downtown", [-6359.52, 3589.42, 8.0]),
-    ("Ambrosia - Town Center", [-3297.92, 4247.76, 31.5]),
-    ("Mount Kalaga Peak (280 m)", [-4252.31, 6547.13, 279.87]),
-    ("Leonida State Prison", [-5140.81, 1631.15, 26.06]),
-    ("Vice City Casino", [-107.99, 3137.2, 3.0]),
-    ("NINE1NINE Nightclub", [-668.68, 473.12, 4.5]),
-    ("National Coast Guard base", [-7542.88, 2011.48, 2.9]),
-    ("IAA black site", [-5707.83, -1637.76, 5.3]),
-    ("Presidential bunker", [131.6, 5293.23, 3.45]),
-    ("Underwater research facility", [-8783.44, -6748.31, -33.6]),
-    ("Phil's Ammu-Nation", [-1790.53, -2473.66, 5.1]),
-    ("Pay 'n' Spray (Downtown VC)", [-631.64, -254.33, 3.7]),
-    ("Muscle Sands beach gym", [2016.78, 404.53, 4.8]),
+    ("杰森小屋 (Key Lento)", [-2349.55, -5535.81, 7.1]),
+    ("海湾公寓 (罪恶都市)", [-383.37, 1343.63, 5.45]),
+    ("佩嘉西顶层公寓", [-12.13, -913.2, 185.37]),
+    ("佩嘉西屋顶健身房", [-9.59, -952.46, 198.38]),
+    ("星光汽车旅馆 (凯利县)", [-5339.51, 3505.03, 67.0]),
+    ("沃森湾安全屋", [-4581.84, -2945.18, 2.4]),
+    ("Y 酒店 (海景海滩)", [1960.78, 1572.1, 4.5]),
+    ("罪恶都市 - 市中心", [-914.2, 90.51, 2.9]),
+    ("罪恶海滩 / 海景海滩", [1916.43, 575.27, 3.5]),
+    ("海星岛 (Starfish Island)", [590.47, 520.64, 3.0]),
+    ("小古巴 (Little Cuba)", [-1211.92, -262.74, 14.9]),
+    ("罪恶都市国际机场 (VCIA)", [-2336.67, -764.08, 10.1]),
+    ("盖尔霍恩港 - 市中心", [-6359.52, 3589.42, 8.0]),
+    ("安布罗西亚 - 镇中心", [-3297.92, 4247.76, 31.5]),
+    ("卡拉加山峰 (280 米)", [-4252.31, 6547.13, 279.87]),
+    ("莱昂尼达州立监狱", [-5140.81, 1631.15, 26.06]),
+    ("罪恶都市赌场", [-107.99, 3137.2, 3.0]),
+    ("NINE1NINE 夜总会", [-668.68, 473.12, 4.5]),
+    ("国家海岸警卫队基地", [-7542.88, 2011.48, 2.9]),
+    ("IAA 秘密基地", [-5707.83, -1637.76, 5.3]),
+    ("总统地堡", [131.6, 5293.23, 3.45]),
+    ("水下研究设施", [-8783.44, -6748.31, -33.6]),
+    ("菲尔的武装国度", [-1790.53, -2473.66, 5.1]),
+    ("喷漆修车店 (市中心)", [-631.64, -254.33, 3.7]),
+    ("肌肉沙滩海滨健身房", [2016.78, 404.53, 4.8]),
 ];
 const KEYPADS: [(&str, &str); 21] = [
-    ("Blanc & Giroux", "1632"),
-    ("Brian's Lockup", "7700"),
-    ("Brian's Rent Keypad", "0420"),
-    ("Burg Facility #1", "80085"),
-    ("Casa de Empeno", "1680"),
-    ("Covgari", "0502"),
-    ("Crosstown PD Lot", "5270"),
-    ("Donovan Banks & Co.", "0104"),
-    ("Fleeca Ocean Beach", "9283"),
-    ("ICEGEM Jewelry", "2532"),
-    ("Kowalski", "1282"),
-    ("La Perle Laptop Clue", "92665"),
-    ("Nancy's House Garage", "6156"),
-    ("Richardson Jewelry", "6815"),
-    ("Rococo Rich", "5853"),
-    ("Roval Jewelry", "7256"),
-    ("ShoreFront Ambrosia", "7468"),
-    ("ShoreFront Downtown", "3101"),
-    ("ShoreFront Ocean Beach", "0161"),
-    ("Skala", "2407"),
-    ("Tyson Kowalski Safe", "7869"),
+    ("Blanc & Giroux 珠宝店", "1632"),
+    ("布莱恩的仓库", "7700"),
+    ("布莱恩租房密码锁", "0420"),
+    ("Burg 设施 #1", "80085"),
+    ("当铺 (Casa de Empeno)", "1680"),
+    ("Covgari 门锁", "0502"),
+    ("跨城警局停车场", "5270"),
+    ("Donovan 银行", "0104"),
+    ("海景海滩全福银行", "9283"),
+    ("ICEGEM 珠宝店", "2532"),
+    ("科瓦尔斯基 (Kowalski)", "1282"),
+    ("La Perle 笔记本线索", "92665"),
+    ("南希家车库 (Nancy)", "6156"),
+    ("理查森珠宝店", "6815"),
+    ("Rococo Rich 门店", "5853"),
+    ("Roval 珠宝店", "7256"),
+    ("ShoreFront 安布罗西亚", "7468"),
+    ("ShoreFront 市中心", "3101"),
+    ("ShoreFront 海景海滩", "0161"),
+    ("Skala 门店", "2407"),
+    ("泰森·科瓦尔斯基保险箱", "7869"),
 ];
 
 // ---- Calling the game ----
@@ -605,7 +605,7 @@ fn unstuck(g: &Game<'_>) -> Result<()> {
         let pos = me.position()?;
         let _ = me.teleport(Vec3::new(pos.x, pos.y, pos.z + 0.5));
     }
-    say(g, "Unstuck");
+    say(g, "已脱离卡死");
     Ok(())
 }
 
@@ -654,7 +654,7 @@ fn reveal_step(g: &Game<'_>) -> Flow {
     REVEAL_AT.store(i, Relaxed);
     if i >= FOW_CELLS {
         REVEALING.store(0, Relaxed);
-        let _ = g.notify("Map revealed");
+        let _ = g.notify("全地图迷雾已清除");
         Flow::Stop
     } else {
         Flow::Continue
@@ -678,19 +678,19 @@ fn say(g: &Game<'_>, msg: &str) {
 impl Cheats {
     /// The first row of the main page.
     pub fn fps_row() -> Row {
-        Row::toggle("First person view", is_on(FIRST_PERSON)).description("Forces the first person camera.")
+        Row::toggle("第一人称视角", is_on(FIRST_PERSON)).description("强制切换为第一人称视角。")
     }
 
     /// The rows this module adds to the main page, in order (after the trainer's own).
     pub fn main_rows() -> Vec<Row> {
         alloc::vec![
-            Row::action("Unstuck").description("Frees you if you can't move: clears tasks, leaves a stuck vehicle, resets the player."),
-            Row::submenu("Stealth & Police").description("Ignored by everyone, police off, friendly gangs, wanted level."),
-            Row::submenu("Player extras").description("Armour, breath, loadouts, damage, vision, camera."),
-            Row::submenu("Vehicle extras").description("Fuel, hotwire, tyres, acceleration, no gravity, upgrades."),
-            Row::submenu("World extras").description("Set time, lightning, reveal the map."),
-            Row::submenu("Teleport").description("Forward, saved position, location presets."),
-            Row::submenu("Safe codes").description("Keypad and safe codes."),
+            Row::action("脱离卡死").description("卡住无法移动时使用：清除当前任务、脱离卡住的载具并重置角色。"),
+            Row::submenu("潜行与通缉").description("全员无视、关闭警方派遣、帮派友好、设置通缉等级。"),
+            Row::submenu("角色增强").description("无限护甲、无限屏气、武器套装、伤害倍率、视觉与镜头。"),
+            Row::submenu("载具增强").description("无限油量、自动点火、防爆胎、加速倍率、无重力、载具改装。"),
+            Row::submenu("世界增强").description("设置具体时间、触发闪电、显示全地图。"),
+            Row::submenu("快捷传送").description("向前传送、保存位置、预设地点传送。"),
+            Row::submenu("保险箱密码表").description("各处密码锁与保险箱密码速查。"),
         ]
     }
 
@@ -717,20 +717,20 @@ impl Cheats {
 
     fn title(page: u32) -> &'static str {
         match page {
-            STEALTH => "Stealth & Police",
-            PLAYER2 => "Player extras",
-            VEHICLE2 => "Vehicle extras",
-            WORLD2 => "World extras",
-            TELEPORT => "Teleport",
-            CODES => "Safe codes",
-            WANTED => "Wanted level",
-            LOADOUT => "Weapon loadouts",
-            DAMAGE_PAGE => "Damage multiplier",
-            VISION_PAGE => "Vision mode",
-            ACCEL_PAGE => "Acceleration",
-            UPGRADE_PAGE => "Install upgrade",
-            HOUR_PAGE => "Set time",
-            _ => "Location presets",
+            STEALTH => "潜行与通缉",
+            PLAYER2 => "角色增强",
+            VEHICLE2 => "载具增强",
+            WORLD2 => "世界增强",
+            TELEPORT => "快捷传送",
+            CODES => "保险箱密码表",
+            WANTED => "通缉等级",
+            LOADOUT => "武器套装",
+            DAMAGE_PAGE => "伤害倍率",
+            VISION_PAGE => "视觉模式",
+            ACCEL_PAGE => "加速倍率",
+            UPGRADE_PAGE => "载具改装",
+            HOUR_PAGE => "设置时间",
+            _ => "预设地点",
         }
     }
 
@@ -768,7 +768,7 @@ impl Cheats {
             }
             Event::Toggled { page: 0, row: MAIN_FPS, on } => {
                 self.set(g, FIRST_PERSON, on);
-                say(g, &alloc::format!("First person view: {}", if on { "on" } else { "off" }));
+                say(g, &alloc::format!("第一人称视角: {}", if on { "开启" } else { "关闭" }));
                 Ok(true)
             }
             Event::Toggled { page, row, on } => {
@@ -776,7 +776,7 @@ impl Cheats {
                     return Ok(false);
                 };
                 self.set(g, id, on);
-                say(g, &alloc::format!("{name}: {}", if on { "on" } else { "off" }));
+                say(g, &alloc::format!("{name}: {}", if on { "开启" } else { "关闭" }));
                 Ok(true)
             }
             Event::Selected { page, row } => {
@@ -806,9 +806,9 @@ impl Cheats {
                 }
                 let got = me.wanted_level()?;
                 if got as usize == row {
-                    say(g, &alloc::format!("Wanted level: {}", WANTED_LEVELS[row.min(6)]));
+                    say(g, &alloc::format!("通缉等级: {}", WANTED_LEVELS[row.min(6)]));
                 } else {
-                    say(g, &alloc::format!("Wanted level: asked {row}, the game applied {got}"));
+                    say(g, &alloc::format!("通缉等级: 请求 {row} 星，游戏实际应用 {got} 星"));
                 }
             }
             LOADOUT => {
@@ -850,17 +850,17 @@ impl Cheats {
                     call(g, n::UPGRADE, &a, 0);
                     say(g, name);
                 } else {
-                    say(g, "You're not in a vehicle");
+                    say(g, "你当前不在载具内");
                 }
             }
             HOUR_PAGE => {
                 g.set_clock(row as u32, 0)?;
-                say(g, &alloc::format!("Time: {row:02}:00"));
+                say(g, &alloc::format!("时间已设为: {row:02}:00"));
             }
             PRESET_PAGE => {
                 if let Some(&(name, [x, y, z])) = PRESETS.get(row) {
                     g.player()?.teleport(Vec3::new(x, y, z))?;
-                    say(g, &alloc::format!("Teleported: {name}"));
+                    say(g, &alloc::format!("已传送至: {name}"));
                 }
             }
             CODES => {}
@@ -873,21 +873,21 @@ impl Cheats {
         match act {
             Act::DropAggro => {
                 drop_aggro(g)?;
-                say(g, "Aggro dropped");
+                say(g, "已清除仇恨与通缉");
             }
             Act::Resurrect => {
                 g.player()?.resurrect()?;
-                say(g, "Resurrected");
+                say(g, "已复活");
             }
             Act::Clean => {
                 clean(g);
-                say(g, "Clean");
+                say(g, "角色已清洁");
             }
             Act::Lightning => g.lightning_flash(),
             Act::RevealMap => {
                 if REVEALING.swap(1, Relaxed) == 0 {
                     REVEAL_AT.store(0, Relaxed);
-                    say(g, "Revealing the map...");
+                    say(g, "正在清除全图迷雾...");
                     g.every(100, |g| Ok(reveal_step(g)));
                 }
             }
@@ -898,18 +898,18 @@ impl Cheats {
             Act::SavePosition => {
                 let p = g.player()?.position()?;
                 self.saved = Some(p);
-                say(g, &alloc::format!("Saved {:.1} {:.1} {:.1}", p.x, p.y, p.z));
+                say(g, &alloc::format!("已保存坐标: {:.1} {:.1} {:.1}", p.x, p.y, p.z));
             }
             Act::GoSaved => match self.saved {
                 Some(p) => {
                     g.player()?.teleport(p)?;
-                    say(g, "Teleported to the saved position");
+                    say(g, "已传送至已保存位置");
                 }
-                None => say(g, "No saved position yet"),
+                None => say(g, "尚未保存任何位置"),
             },
             Act::ShowCoords => {
                 let p = g.player()?.position()?;
-                let s: String = alloc::format!("X {:.1}  Y {:.1}  Z {:.1}", p.x, p.y, p.z);
+                let s: String = alloc::format!("当前坐标 X {:.1}  Y {:.1}  Z {:.1}", p.x, p.y, p.z);
                 say(g, &s);
             }
         }

@@ -148,7 +148,7 @@ fn register(m: &mut Mod) {
         };
         // Facing the player.
         g.spawn_ped(model, at, me.heading()? + core::f32::consts::PI)?;
-        g.notify("Companion spawned")
+        g.notify("已生成随从")
     });
 
     let prop = m.setting("prop").and_then(parse_hash);
@@ -163,7 +163,7 @@ fn register(m: &mut Mod) {
             }
         };
         g.spawn_object_on_ground(model, at, me.heading()?)?;
-        g.notify("Prop placed")
+        g.notify("已放置物体")
     });
 
     m.action("give_weapons", Key::F6, move |g| {
@@ -206,12 +206,12 @@ fn look(g: &Game<'_>) -> Result<()> {
     let eye = me.position()? + zrox::Vec3::new(0.0, 0.0, 0.6);
     let ahead = me.ahead(60.0)? + zrox::Vec3::new(0.0, 0.0, 0.6);
     let text = match g.raycast(eye, ahead, zrox::query::Hits::EVERYTHING, Some(&me.entity()))? {
-        None => alloc::string::String::from("Nothing ahead"),
+        None => alloc::string::String::from("前方无物体"),
         Some(hit) => {
             let d = hit.position.distance(eye);
             match hit.entity {
-                Some(e) => alloc::format!("{:?} {} at {d:.1} m", e.kind(), e.model()?),
-                None => alloc::format!("The world (ground or a building) at {d:.1} m"),
+                Some(e) => alloc::format!("{:?} {} 距离 {d:.1} 米", e.kind(), e.model()?),
+                None => alloc::format!("世界场景（地面或建筑）距离 {d:.1} 米"),
             }
         }
     };
@@ -229,7 +229,7 @@ fn inspect(g: &Game<'_>) -> Result<()> {
     let line = |e: &Entity<'_>| -> Result<alloc::string::String> {
         let (hp, max) = e.health().unwrap_or((0.0, 0.0));
         Ok(alloc::format!(
-            "{:?} {} at {:.1} m, {:.1} m/s, health {hp:.0}/{max:.0}",
+            "{:?} {} 距离 {:.1} 米, 速度 {:.1} m/s, 生命 {hp:.0}/{max:.0}",
             e.kind(),
             e.model()?,
             e.position()?.distance(here),
@@ -243,11 +243,11 @@ fn inspect(g: &Game<'_>) -> Result<()> {
         zrox::log!("inspect: {}", line(v)?);
     }
     for o in g.nearby_objects(INSPECT_RADIUS_M)?.iter().take(INSPECT_EACH) {
-        zrox::log!("inspect: {}{}", line(o)?, if o.is_pickup()? { " (pickup)" } else { "" });
+        zrox::log!("inspect: {}{}", line(o)?, if o.is_pickup()? { " (拾取物)" } else { "" });
     }
     match g.closest_vehicle(INSPECT_RADIUS_M) {
         Ok(v) => g.notify(&line(&v)?),
-        Err(Error::NotFound) => g.notify("No vehicle nearby"),
+        Err(Error::NotFound) => g.notify("附近没有载具"),
         Err(e) => Err(e),
     }
 }
@@ -291,7 +291,7 @@ const CASH_AMOUNTS: [(&str, u32); 5] = [
     ("$10,000", 10_000),
     ("$100,000", 100_000),
     ("$1,000,000", 1_000_000),
-    ("$10,000,000 (max)", 10_000_000),
+    ("$10,000,000 (上限)", 10_000_000),
 ];
 const MONEY_AUTO: usize = CASH_AMOUNTS.len();
 /// "Auto cash" gives this much every `AUTO_CASH_MS` milliseconds.
@@ -304,7 +304,7 @@ const MONEY_REMOVE_ALL: usize = MONEY_REMOVE + CASH_AMOUNTS.len();
 static NOCLIP_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 const WORLD_TELEPORT: usize = 0;
 /// World rows 1..=4: these times of day.
-const TIMES: [(&str, u32); 4] = [("Morning", 8), ("Noon", 12), ("Evening", 19), ("Night", 0)];
+const TIMES: [(&str, u32); 4] = [("早晨", 8), ("正午", 12), ("傍晚", 19), ("夜晚", 0)];
 const WORLD_FREEZE: usize = 5;
 const WORLD_WEATHER: usize = 6;
 const WORLD_SLOW: usize = 7;
@@ -357,12 +357,12 @@ const CRIMINAL: u32 = 9;
 const CLOTHES: u32 = 10;
 const CLOTHES_PART: u32 = 11;
 /// Unnamed worn parts known to be clothing (most people's clothes have no item name).
-const KNOWN_CLOTHING: [(u32, &str); 2] = [(0x016A_3A89, "Shorts"), (0xD4E2_C10D, "Shirt")];
+const KNOWN_CLOTHING: [(u32, &str); 2] = [(0x016A_3A89, "短裤 (Shorts)"), (0xD4E2_C10D, "衬衫 (Shirt)")];
 /// Characters for the Character page: the name shown and the ped model.
 const CHARACTERS: [(&str, Model); 3] = [
-    ("Jason", Model::from_hash(0xFBF1_DAE4_1545_B75D)),
-    ("Lucia", Model::from_hash(0x6B13_B6B4_3F95_9856)),
-    ("Mandy", Model::from_hash(0x9546_0BFD_B390_7738)),
+    ("杰森 (Jason)", Model::from_hash(0xFBF1_DAE4_1545_B75D)),
+    ("露西娅 (Lucia)", Model::from_hash(0x6B13_B6B4_3F95_9856)),
+    ("曼迪 (Mandy)", Model::from_hash(0x9546_0BFD_B390_7738)),
 ];
 /// The sprint multiplier of "Fast run".
 const FAST_RUN: f32 = 1.5;
@@ -488,7 +488,7 @@ fn dress_switched(g: &Game<'_>, name: &'static str, model: Model) -> Result<()> 
         if worn == 0 {
             // Nothing worn means nothing drawn: don't leave the player invisible.
             g.restore_player_model()?;
-            say(g, &alloc::format!("{name} has no outfit yet (would be invisible): get near {name} once, then retry"));
+            say(g, &alloc::format!("{name} 尚未记录外观（直接切换会隐身）：请先靠近该角色一次后再试"));
         }
         return Ok(());
     }
@@ -499,16 +499,16 @@ fn dress_switched(g: &Game<'_>, name: &'static str, model: Model) -> Result<()> 
 /// "Save the person nearest me".
 fn character_page(g: &Game<'_>) -> Page {
     let mut rows: Vec<Row> = CHARACTERS.iter().map(|&(name, _)| Row::action(name)).collect();
-    rows.push(Row::action("Yourself").description("Back to your own character."));
-    rows.push(Row::action("Take off all clothes").description("Takes off every piece of clothing; head, hair and body stay."));
-    rows.push(Row::action("Put clothes back").description("Wear again what you had on before taking clothes off."));
-    rows.push(Row::submenu("Clothes").description("Every piece you wear, by name: select one to take it off."));
-    rows.push(Row::action("Save the person nearest me").description("Copies the closest person (within 15 m): model and full look."));
+    rows.push(Row::action("还原自身角色").description("切回你原本的主角形象。"));
+    rows.push(Row::action("脱掉全部衣物").description("脱下所有已穿戴衣物；保留头部、发型与身体。"));
+    rows.push(Row::action("穿回原本衣物").description("恢复脱衣前穿戴的整套服饰。"));
+    rows.push(Row::submenu("逐件管理衣物").description("按名称列出当前穿戴的每一件服饰，选中即可脱下。"));
+    rows.push(Row::action("保存身边最近的路人").description("复制身边 15 米内最近人物的模型与完整外观。"));
     let count = g.store().get("people").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
     for n in 1..=count {
-        rows.push(Row::action(alloc::format!("Person {n}")).description("Become this saved person, looking exactly as saved."));
+        rows.push(Row::action(alloc::format!("已保存角色 {n}")).description("切换为该已保存角色，外观与保存时完全一致。"));
     }
-    Page::new(CHARACTER, "Character", rows)
+    Page::new(CHARACTER, "角色换装", rows)
 }
 
 /// Saves the closest person: model and everything they wear. Returns the new entry's name and how
@@ -516,7 +516,7 @@ fn character_page(g: &Game<'_>) -> Page {
 fn save_nearest_person(g: &Game<'_>) -> Result<(String, usize)> {
     let peds = g.nearby_peds(15.0)?;
     let Some(ped) = peds.first() else {
-        say(g, "Nobody within 15 m");
+        say(g, "15 米内无人");
         return Err(Error::NotFound);
     };
     let model = ped.model()?;
@@ -527,7 +527,7 @@ fn save_nearest_person(g: &Game<'_>) -> Result<(String, usize)> {
     g.store().set(&alloc::format!("person.{n}"), alloc::format!("{:016x}|{}", model.hash(), item_list(&items)))?;
     g.store().set("people", n)?;
     zrox::log!("person {n}: saved model {:016x} with {} items", model.hash(), items.len());
-    Ok((alloc::format!("Person {n}"), items.len()))
+    Ok((alloc::format!("已保存角色 {n}"), items.len()))
 }
 
 /// Saved person `n`: model and outfit list.
@@ -627,13 +627,13 @@ fn worn_clothes(g: &Game<'_>, ped: &zrox::Ped<'_>) -> Result<Vec<(u32, String)>>
                 return Some((i.hash, name.into()));
             }
             if learned.contains(&i.hash) {
-                return Some((i.hash, alloc::format!("Clothing {:08x}", i.hash)));
+                return Some((i.hash, alloc::format!("已标记服饰 {:08x}", i.hash)));
             }
             let info = g.item_info(zrox::Item::from_hash(i.hash))?;
             if info.is_weapon || info.kind == ITEM_KIND_HAIR {
                 return None;
             }
-            Some((i.hash, info.name.unwrap_or_else(|| alloc::format!("Item {:08x}", i.hash))))
+            Some((i.hash, info.name.unwrap_or_else(|| alloc::format!("服饰部件 {:08x}", i.hash))))
         })
         .collect())
 }
@@ -662,32 +662,32 @@ impl TrainerMenu {
     fn player_page(&self, g: &Game<'_>) -> Result<Page> {
         let me = g.player()?;
         let rel_desc = match self.fixed_relationship {
-            Some(lvl) => alloc::format!("Fixed at {}.", lvl.label()),
-            None => alloc::string::String::from("Fix Jason & Lucia's relationship level (1-4)."),
+            Some(lvl) => alloc::format!("已锁定为：{}。", relationship_label(lvl)),
+            None => alloc::string::String::from("锁定杰森与露西娅的感情亲密度等级 (1-4)。"),
         };
         let crim_desc = match self.fixed_criminal {
-            Some(st) => alloc::format!("Fixed at {}.", st.label()),
-            None => alloc::string::String::from("Fix Jason & Lucia's criminal profile (1-4)."),
+            Some(st) => alloc::format!("已锁定为：{}。", criminal_label(st)),
+            None => alloc::string::String::from("锁定杰森与露西娅的犯罪倾向风格 (1-4)。"),
         };
         Ok(Page::new(
             PLAYER,
-            "Player",
+            "角色属性",
             alloc::vec![
-                Row::action("Heal").description("Full health; gets you up if you're down."),
-                Row::toggle("Invincible", me.is_invincible()?).description("You take no damage from anything."),
-                Row::toggle("Infinite ammo", me.has_infinite_ammo()).description("No reloading, and ammo never runs out."),
-                Row::toggle("Infinite stamina", me.has_infinite_stamina()?).description("Sprint and swim without tiring."),
-                Row::toggle("Fast run", me.run_speed() > 1.0).description("Sprint half again as fast."),
-                Row::toggle("Bulletproof", me.is_proof(DamageType::BULLET)?).description("Guns don't hurt you."),
-                Row::toggle("Fireproof", me.is_proof(DamageType::FIRE)?).description("Fire doesn't hurt you."),
-                Row::toggle("Explosion-proof", me.is_proof(DamageType::EXPLOSION)?).description("Explosions don't hurt you."),
-                Row::toggle("No fall damage", me.is_proof(DamageType::FALL)?).description("Falls don't hurt you."),
-                Row::toggle("No ragdoll", !me.can_ragdoll()?).description("You stay on your feet when hit."),
-                Row::submenu("Character").description(if g.player_model_changed() { "Playing as someone else." } else { "Play as another character." }),
-                Row::submenu("Relationship status").description(rel_desc),
-                Row::submenu("Criminal status").description(crim_desc),
-                Row::toggle("Noclip", self.noclip_task.is_some())
-                    .description("Fly through walls where the camera looks. Sprint: faster. Jump: up. Crouch: down."),
+                Row::action("立即回满生命").description("恢复全部生命值；若处于濒死或倒地状态则立即扶起。"),
+                Row::toggle("角色无敌", me.is_invincible()?).description("免疫来自任何来源的伤害。"),
+                Row::toggle("无限弹药", me.has_infinite_ammo()).description("无需换弹，且备弹永远不会减少。"),
+                Row::toggle("无限体力", me.has_infinite_stamina()?).description("冲刺与游泳永远不会耗尽体力。"),
+                Row::toggle("快速奔跑", me.run_speed() > 1.0).description("奔跑速度提升至原本的 1.5 倍。"),
+                Row::toggle("防弹保护", me.is_proof(DamageType::BULLET)?).description("免疫枪械子弹伤害。"),
+                Row::toggle("防火保护", me.is_proof(DamageType::FIRE)?).description("免疫火焰灼烧伤害。"),
+                Row::toggle("防爆保护", me.is_proof(DamageType::EXPLOSION)?).description("免疫爆炸冲击伤害。"),
+                Row::toggle("免疫摔伤", me.is_proof(DamageType::FALL)?).description("从高处坠落不会受到任何伤害。"),
+                Row::toggle("关闭布娃娃物理", !me.can_ragdoll()?).description("受到撞击或冲击时依然保持站立不倒。"),
+                Row::submenu("角色换装").description(if g.player_model_changed() { "当前正在使用其他角色模型。" } else { "切换扮演其他角色或管理服饰。" }),
+                Row::submenu("感情关系等级").description(rel_desc),
+                Row::submenu("犯罪倾向状态").description(crim_desc),
+                Row::toggle("穿墙飞行 (Noclip)", self.noclip_task.is_some())
+                    .description("沿镜头方向无视障碍飞行。冲刺键：加速；跳跃键：上升；蹲伏键：下降。"),
             ],
         ))
     }
@@ -697,33 +697,33 @@ impl TrainerMenu {
         let have = g.player().and_then(|p| p.cash()).ok();
         let mut rows: Vec<Row> = CASH_AMOUNTS
             .iter()
-            .map(|(label, _)| Row::action(alloc::format!("Give {label}")).description("Adds this cash to your wallet."))
+            .map(|(label, _)| Row::action(alloc::format!("给予 {label}")).description("向钱包添加对应金额的现金。"))
             .collect();
         rows.push(
-            Row::toggle("Auto cash", self.auto_cash_task.is_some())
-                .description(alloc::format!("+${AUTO_CASH} every {} seconds while on.", AUTO_CASH_MS / 1000)),
+            Row::toggle("自动刷钱", self.auto_cash_task.is_some())
+                .description(alloc::format!("开启后每 {} 秒自动增加 ${AUTO_CASH}。", AUTO_CASH_MS / 1000)),
         );
         rows.extend(CASH_AMOUNTS.iter().map(|(label, _)| {
-            Row::action(alloc::format!("Remove {label}")).description("Takes this cash out of your wallet.")
+            Row::action(alloc::format!("扣除 {label}")).description("从钱包扣除对应金额的现金。")
         }));
-        rows.push(Row::action("Remove all cash").description("Empties your wallet."));
+        rows.push(Row::action("清空全部现金").description("将钱包现金清零。"));
         let title = match have {
-            Some(c) => alloc::format!("Money (${c})"),
-            None => alloc::string::String::from("Money"),
+            Some(c) => alloc::format!("金钱管理 (${c})"),
+            None => alloc::string::String::from("金钱管理"),
         };
         Page::new(MONEY, title, rows)
     }
 
     fn relationship_rows(&self) -> Vec<Row> {
         let mut rows = alloc::vec![
-            Row::action("Natural")
-                .detail(if self.fixed_relationship.is_none() { "active" } else { "" })
-                .description("Relationship changes naturally."),
+            Row::action("自然变化")
+                .detail(if self.fixed_relationship.is_none() { "当前" } else { "" })
+                .description("跟随剧情自然变化，不再锁定。"),
         ];
         for level in RelationshipLevel::ALL {
             rows.push(
-                Row::action(level.label())
-                    .detail(if self.fixed_relationship == Some(level) { "fixed" } else { "" }),
+                Row::action(relationship_label(level))
+                    .detail(if self.fixed_relationship == Some(level) { "已锁定" } else { "" }),
             );
         }
         rows
@@ -731,14 +731,14 @@ impl TrainerMenu {
 
     fn criminal_rows(&self) -> Vec<Row> {
         let mut rows = alloc::vec![
-            Row::action("Natural")
-                .detail(if self.fixed_criminal.is_none() { "active" } else { "" })
-                .description("Criminal profile changes naturally."),
+            Row::action("自然变化")
+                .detail(if self.fixed_criminal.is_none() { "当前" } else { "" })
+                .description("跟随游戏行为自然变化，不再锁定。"),
         ];
         for status in CriminalStatus::ALL {
             rows.push(
-                Row::action(status.label())
-                    .detail(if self.fixed_criminal == Some(status) { "fixed" } else { "" }),
+                Row::action(criminal_label(status))
+                    .detail(if self.fixed_criminal == Some(status) { "已锁定" } else { "" }),
             );
         }
         rows
@@ -760,14 +760,14 @@ impl TrainerMenu {
         let power = with_vehicle(g, |v| v.power_percent()).unwrap_or(0.0) > 0.0;
         Page::new(
             VEHICLE,
-            "Vehicle",
+            "载具功能",
             alloc::vec![
-                Row::action("Repair & clean").description("Fixes the vehicle you're in."),
-                Row::action("Flip upright").description("Puts it back on its wheels."),
-                Row::action("Boost").description("Shoots it forward."),
-                Row::toggle("Invincible vehicle", invincible).description("The vehicle you're in takes no damage."),
-                Row::toggle("Engine", engine).description("Starts or stops the engine; a stopped engine stays off."),
-                Row::toggle("More power", power).description("Half again the top speed and pull."),
+                Row::action("修复并洗净").description("立即修复并清洁你当前乘坐的载具。"),
+                Row::action("翻正载具").description("将倾覆的载具摆正回到车轮上。"),
+                Row::action("向前推进").description("赋予当前载具向前的瞬间冲力。"),
+                Row::toggle("载具无敌", invincible).description("当前乘坐的载具不会受到任何损坏。"),
+                Row::toggle("引擎开关", engine).description("启动或熄灭引擎；熄火后会保持关闭状态。"),
+                Row::toggle("增强动力", power).description("极速与牵引力额外提升 50%。"),
             ],
         )
     }
@@ -787,7 +787,7 @@ impl TrainerMenu {
         self.clothes_named = clothes.len();
         let mut rows: Vec<Row> = clothes
             .into_iter()
-            .map(|(_, name)| Row::action(name).description("Clothing: select to take it off."))
+            .map(|(_, name)| Row::action(name).description("服饰部件：选中即可脱下。"))
             .collect();
         let mut part = 0;
         for i in all {
@@ -798,19 +798,19 @@ impl TrainerMenu {
             part += 1;
             self.clothes_listed.push(i.hash);
             let (label, what) = if hair {
-                (alloc::format!("Hair {:08x}", i.hash), "Hair.")
+                (alloc::format!("发型 {:08x}", i.hash), "发型组件。")
             } else {
                 (
-                    alloc::format!("Part {part} ({:08x})", i.hash),
-                    "Unnamed part: clothes, head or body. Take it off to see; Put clothes back undoes it.",
+                    alloc::format!("未命名部件 {part} ({:08x})", i.hash),
+                    "未命名外观部件（衣物、头部或身体）。脱下可查看效果，穿回原本衣物可还原。",
                 )
             };
             rows.push(Row::action(label).description(what));
         }
         if rows.is_empty() {
-            rows.push(Row::action("(nothing)").description("Nothing worn."));
+            rows.push(Row::action("(无穿戴)").description("当前未穿戴任何可管理服饰。"));
         }
-        Ok(Page::new(CLOTHES, "Clothes", rows))
+        Ok(Page::new(CLOTHES, "逐件管理衣物", rows))
     }
 }
 
@@ -818,25 +818,43 @@ impl TrainerMenu {
     /// The world page, showing what is on now.
     fn world_page(&self, g: &Game<'_>) -> Page {
         let (h, m) = g.clock();
-        let mut rows = alloc::vec![Row::action("Teleport to waypoint").description("Takes you to the waypoint on your map.")];
+        let mut rows = alloc::vec![Row::action("传送至地图标记点").description("将角色直接传送至地图上设置的路径标记点。")];
         for (name, hour) in TIMES {
             rows.push(Row::action(name).detail(alloc::format!("{hour}:00")));
         }
-        rows.push(Row::toggle("Freeze time", g.is_clock_frozen()).description(alloc::format!("Now {h}:{m:02}.")));
-        rows.push(Row::submenu("Weather"));
-        rows.push(Row::toggle("Slow motion", g.slow_motion().is_some()));
-        rows.push(Row::action("Clear area").description("Removes the traffic and people around you."));
-        rows.push(Row::action("Skip mission").description("Passes and skips the current story mission."));
+        rows.push(Row::toggle("冻结时间", g.is_clock_frozen()).description(alloc::format!("当前游戏时间 {h}:{m:02}。")));
+        rows.push(Row::submenu("天气控制"));
+        rows.push(Row::toggle("子弹时间 (慢动作)", g.slow_motion().is_some()));
+        rows.push(Row::action("清理周围区域").description("清除周围的车辆与行人 NPC。"));
+        rows.push(Row::action("跳过当前任务").description("直接判定通过并跳过当前主线任务。"));
         rows.push(
-            Row::toggle("Skip checkpoint on fail", self.skip_checkpoint)
-                .description("Always show Skip Checkpoint (X) on the mission fail screen."),
+            Row::toggle("失败时允许跳过检查点", self.skip_checkpoint)
+                .description("任务失败界面始终显示“跳过检查点 (X)”选项。"),
         );
-        rows.push(Row::action("Skip cutscene").description("Skips the current cutscene."));
+        rows.push(Row::action("跳过过场动画").description("立即跳过当前正在播放的过场动画。"));
         rows.push(
-            Row::toggle("No NPCs", self.no_npcs)
-                .description("No traffic, no parked cars, and the people around you keep being removed."),
+            Row::toggle("清空全城 NPC", self.no_npcs)
+                .description("移除行驶车辆与停放车辆，并持续清除附近行人。"),
         );
-        Page::new(WORLD, "World", rows)
+        Page::new(WORLD, "世界控制", rows)
+    }
+}
+
+fn relationship_label(level: RelationshipLevel) -> &'static str {
+    match level {
+        RelationshipLevel::RunningOnEmpty => "1/4 - 感情耗尽 (Running on Empty)",
+        RelationshipLevel::NotSoHot => "2/4 - 关系平淡 (Not So Hot)",
+        RelationshipLevel::CrazyInLove => "3/4 - 疯狂热恋 (Crazy in Love)",
+        RelationshipLevel::HotTogether => "4/4 - 炽热如火 (Hot Together)",
+    }
+}
+
+fn criminal_label(status: CriminalStatus) -> &'static str {
+    match status {
+        CriminalStatus::Psycho => "1/4 - 精神失常 (Psycho)",
+        CriminalStatus::Violent => "2/4 - 暴力狂徒 (Violent)",
+        CriminalStatus::Hardened => "3/4 - 久经沙场 (Hardened)",
+        CriminalStatus::Professional => "4/4 - 职业罪犯 (Professional)",
     }
 }
 
@@ -847,25 +865,25 @@ impl MenuHandler for TrainerMenu {
             "Z-ROX",
             alloc::vec![
                 cheats::Cheats::fps_row(),
-                Row::submenu("Spawn vehicle").description("Pick a vehicle to spawn next to you."),
-                Row::submenu("Player").description("Health, invincibility, ammo, stamina, speed, proofs, character."),
-                Row::submenu("Vehicle").description("Repair, flip, boost, invincibility."),
-                Row::submenu("Weapons").description("Pick a weapon to carry."),
-                Row::submenu("World").description("Waypoint teleport, time, weather, slow motion."),
-                Row::submenu("Money").description("Give cash, or get cash automatically."),
+                Row::submenu("刷出载具").description("按英文名搜索并生成载具至身前。"),
+                Row::submenu("角色属性").description("生命、无敌、无限弹药、体力、移速、免疫、换角。"),
+                Row::submenu("载具功能").description("修复、翻正、推进、载具无敌、引擎与动力。"),
+                Row::submenu("武器装备").description("选择并获取游戏内武器。"),
+                Row::submenu("世界控制").description("标记点传送、时间、天气、慢动作、跳任务。"),
+                Row::submenu("金钱管理").description("增减现金或开启自动刷钱。"),
             ]
             .into_iter()
             .chain(cheats::Cheats::main_rows())
             .chain(core::iter::once(
-                Row::action("Unload Z-ROX")
-                    .description("Switches everything off and stops the trainer. Run Z-ROX.exe again to load a new version."),
+                Row::action("卸载 Z-ROX")
+                    .description("关闭所有修改并停止修改器，之后可重新运行 Z-ROX.exe 加载新版本。"),
             ))
             .collect(),
         ))
     }
 
     fn event(&mut self, g: &Game<'_>, menu: &mut Menu, event: Event) -> Result<()> {
-        let on_off = |on: bool| if on { "on" } else { "off" };
+        let on_off = |on: bool| if on { "开启" } else { "关闭" };
         if let Event::Selected { page: MAIN, row } = event {
             if (MAIN_CHEATS..MAIN_CHEATS_END).contains(&row) {
                 self.cheats.open_from_main(g, menu, row - MAIN_CHEATS);
@@ -881,7 +899,7 @@ impl MenuHandler for TrainerMenu {
                     self.vehicles = g.vehicle_models();
                 }
                 let rows = self.list("");
-                menu.push(Page::new(SPAWN, "Spawn vehicle", rows).with_search());
+                menu.push(Page::new(SPAWN, "刷出载具 (输入英文搜索)", rows).with_search());
             }
             Event::Selected { page: MAIN, row: MAIN_PLAYER } => menu.push(self.player_page(g)?),
             Event::Selected { page: MAIN, row: MAIN_VEHICLE } => menu.push(Self::vehicle_page(g)),
@@ -894,7 +912,7 @@ impl MenuHandler for TrainerMenu {
                     .collect();
                 self.weapons = available.iter().map(|w| w.weapon).collect();
                 let rows = available.iter().map(|w| Row::action(w.label()).detail(w.group.clone())).collect();
-                menu.push(Page::new(WEAPONS, "Weapons", rows));
+                menu.push(Page::new(WEAPONS, "武器装备", rows));
             }
             Event::Selected { page: MAIN, row: MAIN_WORLD } => menu.push(self.world_page(g)),
             Event::Selected { page: MAIN, row: MAIN_MONEY } => menu.push(self.money_page(g)),
@@ -907,7 +925,7 @@ impl MenuHandler for TrainerMenu {
                 let me = g.player()?;
                 let amount = CASH_AMOUNTS.get(row - MONEY_REMOVE).map_or(u32::MAX, |&(_, a)| a);
                 match me.take_cash(amount)? {
-                    0 => say(g, "No cash to remove"),
+                    0 => say(g, "钱包内没有可扣除的现金"),
                     taken => say(g, &alloc::format!("-${taken}")),
                 }
             }
@@ -921,32 +939,32 @@ impl MenuHandler for TrainerMenu {
                         Ok(Flow::Continue)
                     }));
                 }
-                say(g, &alloc::format!("Auto cash: {}", on_off(on)));
+                say(g, &alloc::format!("自动刷钱: {}", on_off(on)));
             }
             Event::Selected { page: MAIN, row: MAIN_UNLOAD } => {
-                say(g, "Z-ROX unloaded");
+                say(g, "Z-ROX 已卸载");
                 g.unload_mod();
             }
             Event::Selected { page: WORLD, row: WORLD_TELEPORT } => {
                 g.player()?.teleport_to_waypoint()?;
-                say(g, "Teleporting to the waypoint");
+                say(g, "已传送至地图标记点");
             }
             Event::Selected { page: WORLD, row } if (1..=TIMES.len()).contains(&row) => {
                 let (name, hour) = TIMES[row - 1];
                 g.set_clock(hour, 0)?;
-                say(g, &alloc::format!("{name} ({hour}:00)"));
+                say(g, &alloc::format!("时间: {name} ({hour}:00)"));
             }
             Event::Toggled { page: WORLD, row: WORLD_FREEZE, on } => {
                 g.freeze_clock(on);
-                say(g, &alloc::format!("Freeze time: {}", on_off(on)));
+                say(g, &alloc::format!("冻结时间: {}", on_off(on)));
             }
             Event::Toggled { page: WORLD, row: WORLD_SLOW, on } => {
                 g.set_slow_motion(on.then_some(SLOW))?;
-                say(g, &alloc::format!("Slow motion: {}", on_off(on)));
+                say(g, &alloc::format!("慢动作模式: {}", on_off(on)));
             }
             Event::Selected { page: WORLD, row: WORLD_CLEAR } => {
                 let (vehicles, people) = g.clear_area(CLEAR_RADIUS)?;
-                say(g, &alloc::format!("Cleared {vehicles} vehicles and {people} people"));
+                say(g, &alloc::format!("已清除 {vehicles} 辆载具与 {people} 名行人"));
             }
             Event::Toggled { page: WORLD, row: WORLD_NO_NPCS, on } => {
                 if let Some(id) = self.no_npcs_task.take() {
@@ -965,13 +983,13 @@ impl MenuHandler for TrainerMenu {
                         Ok(Flow::Continue)
                     }));
                 }
-                say(g, &alloc::format!("No NPCs: {}", on_off(on)));
+                say(g, &alloc::format!("清空全城 NPC: {}", on_off(on)));
             }
             Event::Selected { page: WORLD, row: WORLD_SKIP_MISSION } => {
                 if g.skip_mission()? {
-                    say(g, "Skipping mission...");
+                    say(g, "正在跳过任务...");
                 } else {
-                    say(g, "No active mission to skip");
+                    say(g, "当前没有可跳过的进行中任务");
                 }
             }
             Event::Toggled { page: WORLD, row: WORLD_SKIP_CHECKPOINT, on } => {
@@ -986,19 +1004,19 @@ impl MenuHandler for TrainerMenu {
                         Ok(Flow::Continue)
                     }));
                     if applied {
-                        say(g, "Skip checkpoint on fail: on");
+                        say(g, "失败允许跳过检查点: 开启");
                     } else {
-                        say(g, "Skip checkpoint on fail: on (waiting for mission)");
+                        say(g, "失败允许跳过检查点: 开启（等待任务触发）");
                     }
                 } else {
-                    say(g, "Skip checkpoint on fail: off");
+                    say(g, "失败允许跳过检查点: 关闭");
                 }
             }
             Event::Selected { page: WORLD, row: WORLD_SKIP_CUTSCENE } => {
                 if g.skip_cutscene()? {
-                    say(g, "Skipped cutscene");
+                    say(g, "已跳过过场动画");
                 } else {
-                    say(g, "No skippable cutscene");
+                    say(g, "当前没有可跳过的过场动画");
                 }
             }
             Event::Selected { page: WORLD, row: WORLD_WEATHER } => {
@@ -1006,51 +1024,51 @@ impl MenuHandler for TrainerMenu {
                 let types: alloc::vec::Vec<_> = g.weather_types().into_iter().filter(|&(_, name)| !name.is_empty()).collect();
                 let held = g.held_weather();
                 self.weathers = types.iter().map(|&(h, _)| h).collect();
-                let mut rows = alloc::vec![Row::action("Natural").description("The weather changes by itself.")];
+                let mut rows = alloc::vec![Row::action("自然动态天气").description("恢复由游戏自身循环切换天气。")];
                 rows.extend(types.iter().map(|&(h, name)| {
                     let label = if name.is_empty() { alloc::format!("{h:#010x}") } else { name.into() };
-                    Row::action(label).detail(if held == Some(h) { "current" } else { "" })
+                    Row::action(label).detail(if held == Some(h) { "当前" } else { "" })
                 }));
-                menu.push(Page::new(WEATHER, "Weather", rows));
+                menu.push(Page::new(WEATHER, "天气控制", rows));
             }
             Event::Selected { page: WEATHER, row: 0 } => {
                 g.clear_weather();
-                say(g, "Weather: natural");
+                say(g, "天气: 自然变化");
             }
             Event::Selected { page: WEATHER, row } => {
                 if let Some(&h) = self.weathers.get(row - 1) {
                     g.set_weather(h)?;
                     let name = menu.page().and_then(|p| p.rows.get(row)).map(|r| r.label.clone()).unwrap_or_default();
-                    say(g, &alloc::format!("Weather: {name}"));
+                    say(g, &alloc::format!("天气: {name}"));
                 }
             }
             Event::Selected { page: WEAPONS, row } => {
                 if let Some(&w) = self.weapons.get(row) {
                     g.player()?.give_weapon(w, MENU_AMMO)?;
                     let name = menu.page().and_then(|p| p.rows.get(row)).map(|r| r.label.clone()).unwrap_or_default();
-                    say(g, &alloc::format!("{name}: {MENU_AMMO} rounds"));
+                    say(g, &alloc::format!("{name}: 已发放 {MENU_AMMO} 发弹药"));
                 }
             }
             Event::Selected { page: VEHICLE, row } => {
                 let what = with_vehicle(g, |v| match row {
-                    VEHICLE_REPAIR => v.repair().map(|_| "Repaired"),
-                    VEHICLE_FLIP => v.flip_upright().map(|_| "Flipped upright"),
-                    VEHICLE_BOOST => v.boost(BOOST_SPEED).map(|_| "Boost"),
+                    VEHICLE_REPAIR => v.repair().map(|_| "载具已修复"),
+                    VEHICLE_FLIP => v.flip_upright().map(|_| "载具已翻正"),
+                    VEHICLE_BOOST => v.boost(BOOST_SPEED).map(|_| "载具加速推进"),
                     _ => Ok(""),
                 })?;
                 say(g, what);
             }
             Event::Toggled { page: VEHICLE, row: VEHICLE_POWER, on } => {
                 with_vehicle(g, |v| v.set_power_percent(if on { POWER_PERCENT } else { 0.0 }))?;
-                say(g, &alloc::format!("More power: {}", on_off(on)));
+                say(g, &alloc::format!("增强动力: {}", on_off(on)));
             }
             Event::Toggled { page: VEHICLE, row: VEHICLE_ENGINE, on } => {
                 with_vehicle(g, |v| v.set_engine_on(on, true, !on))?;
-                say(g, &alloc::format!("Engine: {}", on_off(on)));
+                say(g, &alloc::format!("引擎状态: {}", on_off(on)));
             }
             Event::Toggled { page: VEHICLE, row: VEHICLE_INVINCIBLE, on } => {
                 with_vehicle(g, |v| v.set_invincible(on))?;
-                say(g, &alloc::format!("Invincible vehicle: {}", on_off(on)));
+                say(g, &alloc::format!("载具无敌: {}", on_off(on)));
             }
             Event::Search { page: SPAWN, text } => {
                 let rows = self.list(&text);
@@ -1066,10 +1084,10 @@ impl MenuHandler for TrainerMenu {
             }
             Event::Selected { page: PLAYER, row: PLAYER_CHARACTER } => menu.push(character_page(g)),
             Event::Selected { page: PLAYER, row: PLAYER_RELATIONSHIP } => {
-                menu.push(Page::new(RELATIONSHIP, "Relationship status", self.relationship_rows()));
+                menu.push(Page::new(RELATIONSHIP, "感情关系等级", self.relationship_rows()));
             }
             Event::Selected { page: PLAYER, row: PLAYER_CRIMINAL } => {
-                menu.push(Page::new(CRIMINAL, "Criminal status", self.criminal_rows()));
+                menu.push(Page::new(CRIMINAL, "犯罪倾向状态", self.criminal_rows()));
             }
             Event::Selected { page: RELATIONSHIP, row: 0 } => {
                 if let Some(id) = self.relationship_task.take() {
@@ -1080,7 +1098,7 @@ impl MenuHandler for TrainerMenu {
                 if let Some(page) = menu.page_mut() {
                     page.set_rows(rows);
                 }
-                say(g, "Relationship: natural");
+                say(g, "感情关系: 自然变化");
             }
             Event::Selected { page: RELATIONSHIP, row } => {
                 if let Some(&level) = RelationshipLevel::ALL.get(row - 1) {
@@ -1097,7 +1115,7 @@ impl MenuHandler for TrainerMenu {
                     if let Some(page) = menu.page_mut() {
                         page.set_rows(rows);
                     }
-                    say(g, &alloc::format!("Relationship: {} (fixed)", level.label()));
+                    say(g, &alloc::format!("感情关系: {} (已锁定)", relationship_label(level)));
                 }
             }
             Event::Selected { page: CRIMINAL, row: 0 } => {
@@ -1109,7 +1127,7 @@ impl MenuHandler for TrainerMenu {
                 if let Some(page) = menu.page_mut() {
                     page.set_rows(rows);
                 }
-                say(g, "Criminal status: natural");
+                say(g, "犯罪倾向: 自然变化");
             }
             Event::Selected { page: CRIMINAL, row } => {
                 if let Some(&status) = CriminalStatus::ALL.get(row - 1) {
@@ -1126,12 +1144,12 @@ impl MenuHandler for TrainerMenu {
                     if let Some(page) = menu.page_mut() {
                         page.set_rows(rows);
                     }
-                    say(g, &alloc::format!("Criminal status: {} (fixed)", status.label()));
+                    say(g, &alloc::format!("犯罪倾向: {} (已锁定)", criminal_label(status)));
                 }
             }
             Event::Selected { page: CHARACTER, row } if row == CHARACTERS.len() + 4 => {
                 let (name, items) = save_nearest_person(g)?;
-                say(g, &alloc::format!("Saved as {name} ({items} items)"));
+                say(g, &alloc::format!("已保存为 {name} (共 {items} 个外观项)"));
                 if let Some(p) = menu.page_mut() {
                     *p = character_page(g);
                 }
@@ -1141,8 +1159,8 @@ impl MenuHandler for TrainerMenu {
                 let Some((model, list)) = saved_person(g, n) else { return Ok(()) };
                 g.after(0, move |g| {
                     g.set_player_model(model)?;
-                    let name = alloc::format!("Person {n}");
-                    say(g, &alloc::format!("Playing as {name}"));
+                    let name = alloc::format!("已保存角色 {n}");
+                    say(g, &alloc::format!("已切换为 {name}"));
                     dress(g, &name, Some(list.clone()), true)
                 });
             }
@@ -1150,7 +1168,7 @@ impl MenuHandler for TrainerMenu {
                 let me = g.player()?;
                 let clothes = worn_clothes(g, &*me)?;
                 if clothes.is_empty() {
-                    say(g, "No clothes to take off");
+                    say(g, "当前没有可脱下的衣物");
                     return Ok(());
                 }
                 if self.clothes_before.is_none() {
@@ -1166,7 +1184,7 @@ impl MenuHandler for TrainerMenu {
                     let left = worn_clothes(g, &*me)?;
                     let tried = |h: u32| tries.iter().find(|(t, _)| *t == h).map_or(0, |(_, n)| *n);
                     let Some((hash, name)) = left.iter().find(|(h, _)| tried(*h) < 3) else {
-                        say(g, if left.is_empty() { "Clothes off" } else { "Clothes off (some pieces wouldn't come off)" });
+                        say(g, if left.is_empty() { "已脱掉全部衣物" } else { "已脱掉衣物（部分部件无法脱下）" });
                         return Ok(Flow::Stop);
                     };
                     match tries.iter_mut().find(|(t, _)| t == hash) {
@@ -1185,14 +1203,14 @@ impl MenuHandler for TrainerMenu {
             }
             Event::Selected { page: CHARACTER, row } if row == CHARACTERS.len() + 2 => {
                 let Some(outfit) = self.clothes_before.take() else {
-                    say(g, "Nothing to put back");
+                    say(g, "没有可穿回的衣物记录");
                     return Ok(());
                 };
                 let me = g.player()?;
                 let r = outfit.apply(g, &*me, move |g, r| {
                     match &r {
-                        Ok(()) => say(g, "Clothes back on"),
-                        Err(e) => say(g, &alloc::format!("Couldn't put clothes back: {e}")),
+                        Ok(()) => say(g, "已穿回原本衣物"),
+                        Err(e) => say(g, &alloc::format!("穿回衣物失败: {e}")),
                     }
                     outfit.release(g);
                     Ok(())
@@ -1211,11 +1229,11 @@ impl MenuHandler for TrainerMenu {
                     self.part_selected = Some(hash);
                     menu.push(Page::new(
                         CLOTHES_PART,
-                        "Part",
+                        "外观部件",
                         alloc::vec![
-                            Row::action("Take it off").description("Put clothes back undoes it."),
-                            Row::action("Remember as clothing")
-                                .description("Take off all clothes takes it off from now on, on everyone wearing it."),
+                            Row::action("脱下此部件").description("之后可通过“穿回原本衣物”还原。"),
+                            Row::action("记住为衣物")
+                                .description("标记为衣物，以后点击“脱掉全部衣物”时会自动脱下此部件。"),
                         ],
                     ));
                 }
@@ -1237,7 +1255,7 @@ impl MenuHandler for TrainerMenu {
                         g.store().set("clothing", text)?;
                     }
                     zrox::log!("clothes: part {hash:08x} remembered as clothing");
-                    say(g, "Remembered as clothing");
+                    say(g, "已标记记住为衣物");
                 }
                 menu.pop();
                 let page = self.clothes_page(g)?;
@@ -1265,18 +1283,18 @@ impl MenuHandler for TrainerMenu {
                     g.after(0, move |g| {
                         let _ = learn_outfits(g);
                         g.set_player_model(model)?;
-                        say(g, &alloc::format!("Playing as {name}"));
+                        say(g, &alloc::format!("已切换角色: {name}"));
                         dress_switched(g, name, model)
                     });
                 }
                 None => {
                     g.restore_player_model()?;
-                    say(g, "Back to yourself");
+                    say(g, "已还原自身角色");
                 }
             },
             Event::Selected { page: PLAYER, row: PLAYER_HEAL } => {
                 g.player()?.heal()?;
-                say(g, "Healed");
+                say(g, "生命值已回满");
             }
             Event::Toggled { page: PLAYER, row: PLAYER_NOCLIP, on } => {
                 if let Some(id) = self.noclip_task.take() {
@@ -1303,20 +1321,20 @@ impl MenuHandler for TrainerMenu {
                     }
                     let _ = me.set_velocity(Vec3::new(0.0, 0.0, 0.0));
                 }
-                say(g, &alloc::format!("Noclip: {}", on_off(on)));
+                say(g, &alloc::format!("穿墙飞行: {}", on_off(on)));
             }
             Event::Toggled { page: PLAYER, row, on } => {
                 let me = g.player()?;
                 let what = match row {
-                    PLAYER_INVINCIBLE => me.set_invincible(on).map(|_| "Invincible"),
-                    PLAYER_AMMO => me.set_infinite_ammo(on).map(|_| "Infinite ammo"),
-                    PLAYER_STAMINA => me.set_infinite_stamina(on).map(|_| "Infinite stamina"),
-                    PLAYER_RUN => me.set_run_speed(if on { FAST_RUN } else { 1.0 }).map(|_| "Fast run"),
-                    PLAYER_BULLET => me.set_proof(DamageType::BULLET, on).map(|_| "Bulletproof"),
-                    PLAYER_FIRE => me.set_proof(DamageType::FIRE, on).map(|_| "Fireproof"),
-                    PLAYER_EXPLOSION => me.set_proof(DamageType::EXPLOSION, on).map(|_| "Explosion-proof"),
-                    PLAYER_FALL => me.set_proof(DamageType::FALL, on).map(|_| "No fall damage"),
-                    PLAYER_RAGDOLL => me.set_can_ragdoll(!on).map(|_| "No ragdoll"),
+                    PLAYER_INVINCIBLE => me.set_invincible(on).map(|_| "角色无敌"),
+                    PLAYER_AMMO => me.set_infinite_ammo(on).map(|_| "无限弹药"),
+                    PLAYER_STAMINA => me.set_infinite_stamina(on).map(|_| "无限体力"),
+                    PLAYER_RUN => me.set_run_speed(if on { FAST_RUN } else { 1.0 }).map(|_| "快速奔跑"),
+                    PLAYER_BULLET => me.set_proof(DamageType::BULLET, on).map(|_| "防弹保护"),
+                    PLAYER_FIRE => me.set_proof(DamageType::FIRE, on).map(|_| "防火保护"),
+                    PLAYER_EXPLOSION => me.set_proof(DamageType::EXPLOSION, on).map(|_| "防爆保护"),
+                    PLAYER_FALL => me.set_proof(DamageType::FALL, on).map(|_| "免疫摔伤"),
+                    PLAYER_RAGDOLL => me.set_can_ragdoll(!on).map(|_| "关闭布娃娃物理"),
                     _ => return Ok(()),
                 }?;
                 say(g, &alloc::format!("{what}: {}", on_off(on)));

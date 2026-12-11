@@ -13,8 +13,9 @@ node_modules/
 
 # Third-party cheat table used only as a private reference: not ours to redistribute.
 *.CT
-# Upstream CI (release pipeline, mirror sync) is not part of this fork.
-/.github/
+# Upstream CI (release pipeline, mirror sync) is replaced by this fork's CN build workflow.
 /.gitlab-ci.yml
+# Downloaded Noto Sans SC static fonts (fetched automatically by sync_cn_font.py).
+crates/zrox/menu/NotoSansSC-*.ttf
 # Patch for another project's checkout.
 /cgbj-controller-hold.patch
