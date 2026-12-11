@@ -449,11 +449,11 @@ fn init(register: fn(&mut Mod), name: &str, version: &str) -> Phase {
     }
     let home = sys::thread_id();
     crate::log!("running actions on thread {home} (the thread of the first cheat-input call)");
+    let mut m = m;
+    let menu = m.menu.take();
     if menu.is_some() {
         crate::pad_hook::install();
     }
-    let mut m = m;
-    let menu = m.menu.take();
     let mut state = State::with_model_wait(settings.model_wait_ms);
     state.info = m.info.clone();
     state.storage = crate::storage::Storage::new(name, merged, saved);
