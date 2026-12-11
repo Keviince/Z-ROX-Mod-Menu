@@ -22,9 +22,32 @@ pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const MEM_COMMIT: u32 = 0x1000;
 pub const MEM_RESERVE: u32 = 0x2000;
 pub const MEM_RELEASE: u32 = 0x8000;
+pub const PAGE_NOACCESS: u32 = 0x01;
+pub const PAGE_READONLY: u32 = 0x02;
 pub const PAGE_READWRITE: u32 = 0x04;
+pub const PAGE_WRITECOPY: u32 = 0x08;
 pub const PAGE_EXECUTE_READ: u32 = 0x20;
 pub const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+pub const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+pub const PAGE_GUARD: u32 = 0x100;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MemoryBasicInformation {
+    pub base_address: *mut c_void,
+    pub allocation_base: *mut c_void,
+    pub allocation_protect: u32,
+    pub partition_id: u16,
+    pub _pad0: u16,
+    pub region_size: usize,
+    pub state: u32,
+    pub protect: u32,
+    pub type_: u32,
+    pub _pad1: u32,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const _: () = assert!(core::mem::size_of::<MemoryBasicInformation>() == 48);
 
     /// Resolved host Win32 function pointers.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -32,6 +55,7 @@ pub struct Win32Api {
     pub virtual_alloc: unsafe extern "system" fn(*const c_void, usize, u32, u32) -> *mut c_void,
     pub virtual_free: unsafe extern "system" fn(*mut c_void, usize, u32) -> i32,
     pub virtual_protect: unsafe extern "system" fn(*const c_void, usize, u32, *mut u32) -> i32,
+    pub virtual_query: unsafe extern "system" fn(*const c_void, *mut MemoryBasicInformation, usize) -> usize,
     pub flush_instruction_cache: unsafe extern "system" fn(Handle, *const c_void, usize) -> i32,
     pub get_current_process: unsafe extern "system" fn() -> Handle,
     pub get_current_process_id: unsafe extern "system" fn() -> u32,
@@ -304,6 +328,7 @@ mod imp {
         let virtual_alloc = resolve_kernel(kernelbase, kernel32, "VirtualAlloc")?;
         let virtual_free = resolve_kernel(kernelbase, kernel32, "VirtualFree")?;
         let virtual_protect = resolve_kernel(kernelbase, kernel32, "VirtualProtect")?;
+        let virtual_query = resolve_kernel(kernelbase, kernel32, "VirtualQuery")?;
         let flush_instruction_cache =
             resolve_kernel(kernelbase, kernel32, "FlushInstructionCache")?;
         let get_current_process = resolve_kernel(kernelbase, kernel32, "GetCurrentProcess")?;
@@ -324,6 +349,7 @@ mod imp {
             virtual_alloc: core::mem::transmute(virtual_alloc),
             virtual_free: core::mem::transmute(virtual_free),
             virtual_protect: core::mem::transmute(virtual_protect),
+            virtual_query: core::mem::transmute(virtual_query),
             flush_instruction_cache: core::mem::transmute(flush_instruction_cache),
             get_current_process: core::mem::transmute(get_current_process),
             get_current_process_id: core::mem::transmute(get_current_process_id),
@@ -546,6 +572,74 @@ mod imp {
         };
         unsafe { (api.get_current_process_id)() }
     }
+
+    fn query_range_mask(addr: usize, len: usize, mask: u32) -> bool {
+        if addr < 0x10000 || len == 0 {
+            return false;
+        }
+        let Some(end) = addr.checked_add(len) else {
+            return false;
+        };
+        let Some(api) = api() else {
+            return false;
+        };
+        let mut q = addr & !0xFFF;
+        while q < end {
+            let mut mbi = MemoryBasicInformation {
+                base_address: core::ptr::null_mut(),
+                allocation_base: core::ptr::null_mut(),
+                allocation_protect: 0,
+                partition_id: 0,
+                _pad0: 0,
+                region_size: 0,
+                state: 0,
+                protect: 0,
+                type_: 0,
+                _pad1: 0,
+            };
+            // SAFETY: querying memory protection metadata via VirtualQuery.
+            let got = unsafe {
+                (api.virtual_query)(
+                    q as *const c_void,
+                    &mut mbi,
+                    core::mem::size_of::<MemoryBasicInformation>(),
+                )
+            };
+            if got == 0
+                || mbi.state != MEM_COMMIT
+                || (mbi.protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0
+                || (mbi.protect & mask) == 0
+            {
+                return false;
+            }
+            let next = (mbi.base_address as usize).saturating_add(mbi.region_size);
+            if next <= q {
+                return false;
+            }
+            q = next;
+        }
+        true
+    }
+
+    /// Returns whether `[addr, addr + len)` is committed readable memory.
+    pub fn is_readable(addr: usize, len: usize) -> bool {
+        const READ_MASK: u32 = PAGE_READONLY
+            | PAGE_READWRITE
+            | PAGE_WRITECOPY
+            | PAGE_EXECUTE_READ
+            | PAGE_EXECUTE_READWRITE
+            | PAGE_EXECUTE_WRITECOPY;
+        query_range_mask(addr, len, READ_MASK)
+    }
+
+    /// Returns whether `[addr, addr + len)` is committed writable memory.
+    pub fn is_writable(addr: usize, len: usize) -> bool {
+        const WRITE_MASK: u32 = PAGE_READWRITE
+            | PAGE_WRITECOPY
+            | PAGE_EXECUTE_READWRITE
+            | PAGE_EXECUTE_WRITECOPY;
+        query_range_mask(addr, len, WRITE_MASK)
+    }
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -605,12 +699,20 @@ mod imp {
     pub fn xinput_buttons(_now_ms: u64) -> Option<u16> {
         None
     }
+
+    pub fn is_readable(_addr: usize, _len: usize) -> bool {
+        false
+    }
+
+    pub fn is_writable(_addr: usize, _len: usize) -> bool {
+        false
+    }
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub use imp::api;
 pub use imp::{
     async_key_down, call_window_proc, current_process_id, env_var, find_export, find_module,
-    focused_window, get_window_long_ptr, is_available, resolve_proc, set_window_long_ptr,
-    xinput_buttons,
+    focused_window, get_window_long_ptr, is_available, is_readable, is_writable, resolve_proc,
+    set_window_long_ptr, xinput_buttons,
 };

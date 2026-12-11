@@ -529,6 +529,7 @@ impl Runtime {
         }
         crate::pad_hook::set_suppress(false);
         crate::pad_hook::uninstall();
+        crate::focus_hook::uninstall();
         if let Some(p) = pad_share::page(now) {
             pad_share::set_open(p, false);
         }

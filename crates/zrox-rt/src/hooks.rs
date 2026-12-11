@@ -63,6 +63,46 @@ impl ChainHandle {
     }
 }
 
+/// Saved original prologue bytes and trampoline for a restorable function detour.
+pub struct DetourHandle {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    target: usize,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    original: alloc::vec::Vec<u8>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    trampoline: *const c_void,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+unsafe impl Send for DetourHandle {}
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+unsafe impl Sync for DetourHandle {}
+
+impl DetourHandle {
+    /// Returns the executable trampoline address calling the displaced original prologue.
+    pub fn trampoline(&self) -> *const c_void {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            self.trampoline
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        {
+            core::ptr::null()
+        }
+    }
+
+    /// Restores the original prologue bytes at the hooked target function.
+    ///
+    /// Leaves the allocated trampoline page mapped so in-flight callers finish safely.
+    ///
+    /// # Safety
+    /// The target game code page must still be mapped.
+    pub unsafe fn restore(&mut self) {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        imp::restore_detour(self);
+    }
+}
+
 /// Returns the mapped game image base address, or `0` if the mod is not linked.
 pub fn game_base() -> usize {
     if crate::link::is_linked() {
@@ -356,23 +396,23 @@ mod imp {
     /// Verifies `expected_prologue` (must be >= 14 bytes and position-independent) at `func_rva`,
     /// builds an executable trampoline calling the original function, publishes the trampoline
     /// pointer to `trampoline_out` (if provided) before patching, and overwrites the entry with
-    /// a 14-byte `jmp qword ptr [rip + 0]` to `replacement`.
+    /// a 14-byte `jmp qword ptr [rip + 0]` to `replacement` (followed by NOPs up to `expected_prologue.len()`).
     ///
     /// Returns `Ok(None)` if the prologue is already redirected (`E9`, `E8`, or `FF 25`),
-    /// `Ok(Some(tramp))` if newly installed.
+    /// `Ok(Some(DetourHandle))` if newly installed.
     ///
     /// # Safety
     /// `image_base..image_base + image_size` must be the mapped game image, `expected_prologue`
     /// must contain whole instructions with no RIP-relative addressing, and `replacement` must
     /// remain valid for the lifetime of the process.
-    pub unsafe fn detour_prologue(
+    pub unsafe fn detour_prologue_restorable(
         image_base: usize,
         image_size: usize,
         func_rva: u32,
         expected_prologue: &[u8],
         replacement: *const c_void,
         trampoline_out: Option<&AtomicUsize>,
-    ) -> Result<Option<*const c_void>, String> {
+    ) -> Result<Option<DetourHandle>, String> {
         const JMP_LEN: usize = 14;
         let api = win32::api().ok_or_else(|| String::from("host Win32 APIs unavailable"))?;
         if expected_prologue.len() < JMP_LEN {
@@ -424,12 +464,13 @@ mod imp {
             slot.store(tramp as usize, Ordering::Release);
         }
 
-        // Overwrite function entry with 14-byte absolute indirect jump to replacement.
+        // Overwrite function entry with 14-byte absolute indirect jump + trailing NOPs.
+        let patch_len = expected_prologue.len();
         let entry_jmp = encode_relay(replacement);
         let mut old = 0u32;
         if (api.virtual_protect)(
             target as *const c_void,
-            JMP_LEN,
+            patch_len,
             PAGE_EXECUTE_READWRITE,
             &mut old,
         ) == 0
@@ -437,15 +478,76 @@ mod imp {
             return Err(format!("VirtualProtect(RWX) at {target:#x} failed"));
         }
         core::ptr::copy_nonoverlapping(entry_jmp.as_ptr(), target as *mut u8, JMP_LEN);
+        if patch_len > JMP_LEN {
+            core::ptr::write_bytes((target as *mut u8).add(JMP_LEN), 0x90, patch_len - JMP_LEN);
+        }
         let mut unused = 0u32;
-        (api.virtual_protect)(target as *const c_void, JMP_LEN, old, &mut unused);
+        (api.virtual_protect)(target as *const c_void, patch_len, old, &mut unused);
         (api.flush_instruction_cache)(
             (api.get_current_process)(),
             target as *const c_void,
-            JMP_LEN,
+            patch_len,
         );
 
-        Ok(Some(tramp.cast()))
+        Ok(Some(DetourHandle {
+            target,
+            original: expected_prologue.to_vec(),
+            trampoline: tramp.cast(),
+        }))
+    }
+
+    pub unsafe fn restore_detour(handle: &mut DetourHandle) {
+        if handle.original.is_empty() {
+            return;
+        }
+        if let Some(api) = win32::api() {
+            let patch_len = handle.original.len();
+            let mut old = 0u32;
+            if (api.virtual_protect)(
+                handle.target as *const c_void,
+                patch_len,
+                PAGE_EXECUTE_READWRITE,
+                &mut old,
+            ) != 0
+            {
+                core::ptr::copy_nonoverlapping(
+                    handle.original.as_ptr(),
+                    handle.target as *mut u8,
+                    patch_len,
+                );
+                let mut unused = 0u32;
+                (api.virtual_protect)(handle.target as *const c_void, patch_len, old, &mut unused);
+                (api.flush_instruction_cache)(
+                    (api.get_current_process)(),
+                    handle.target as *const c_void,
+                    patch_len,
+                );
+            }
+        }
+        handle.original.clear();
+    }
+
+    /// Convenience wrapper over [`detour_prologue_restorable`] returning the trampoline pointer.
+    ///
+    /// # Safety
+    /// Same safety requirements as [`detour_prologue_restorable`].
+    pub unsafe fn detour_prologue(
+        image_base: usize,
+        image_size: usize,
+        func_rva: u32,
+        expected_prologue: &[u8],
+        replacement: *const c_void,
+        trampoline_out: Option<&AtomicUsize>,
+    ) -> Result<Option<*const c_void>, String> {
+        Ok(detour_prologue_restorable(
+            image_base,
+            image_size,
+            func_rva,
+            expected_prologue,
+            replacement,
+            trampoline_out,
+        )?
+        .map(|h| h.trampoline()))
     }
 
     pub unsafe fn chain_call_sites(
@@ -598,6 +700,17 @@ mod imp {
         Err(String::from("runtime hooks are only supported on Windows x86_64"))
     }
 
+    pub unsafe fn detour_prologue_restorable(
+        _image_base: usize,
+        _image_size: usize,
+        _func_rva: u32,
+        _expected_prologue: &[u8],
+        _replacement: *const c_void,
+        _trampoline_out: Option<&AtomicUsize>,
+    ) -> Result<Option<DetourHandle>, String> {
+        Err(String::from("runtime hooks are only supported on Windows x86_64"))
+    }
+
     pub unsafe fn detour_prologue(
         _image_base: usize,
         _image_size: usize,
@@ -619,6 +732,6 @@ mod imp {
 }
 
 pub use imp::{
-    chain_call_sites, detour_prologue, is_branch_patched, is_prologue_patched,
-    redirect_with_tail_jumps,
+    chain_call_sites, detour_prologue, detour_prologue_restorable, is_branch_patched,
+    is_prologue_patched, redirect_with_tail_jumps,
 };

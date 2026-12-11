@@ -288,21 +288,49 @@ const MAIN_CHEATS_END: usize = 14;
 const MAIN_BLOCK_INPUT: usize = 14;
 const MAIN_UNLOAD: usize = 15;
 const MONEY: u32 = 12;
-/// Money rows 0..AMOUNTS.len(): give these amounts; then the auto-cash toggle.
-const CASH_AMOUNTS: [(&str, u32); 5] = [
+const MONEY_CASH: u32 = 16;
+const MONEY_BANK: u32 = 17;
+const MONEY_HUB_CASH: usize = 0;
+const MONEY_HUB_BANK: usize = 1;
+
+const POCKET_GIVE_AMOUNTS: [(&str, u32); 4] = [
+    ("$500", 500),
     ("$1,000", 1_000),
+    ("$5,000", 5_000),
+    ("$10,000", 10_000),
+];
+const POCKET_ROW_MAX: usize = POCKET_GIVE_AMOUNTS.len();
+const POCKET_ROW_AUTO: usize = POCKET_ROW_MAX + 1;
+const POCKET_REMOVE_AMOUNTS: [(&str, u32); 3] = [
+    ("$1,000", 1_000),
+    ("$5,000", 5_000),
+    ("$10,000", 10_000),
+];
+const POCKET_ROW_REMOVE: usize = POCKET_ROW_AUTO + 1;
+const POCKET_ROW_CLEAR: usize = POCKET_ROW_REMOVE + POCKET_REMOVE_AMOUNTS.len();
+
+const BANK_ADD_AMOUNTS: [(&str, u64); 5] = [
     ("$10,000", 10_000),
     ("$100,000", 100_000),
     ("$1,000,000", 1_000_000),
-    ("$10,000,000 (上限)", 10_000_000),
+    ("$10,000,000", 10_000_000),
+    ("$100,000,000", 100_000_000),
 ];
-const MONEY_AUTO: usize = CASH_AMOUNTS.len();
-/// "Auto cash" gives this much every `AUTO_CASH_MS` milliseconds.
-const AUTO_CASH: u32 = 100_000;
+const BANK_ROW_MAX: usize = BANK_ADD_AMOUNTS.len();
+const BANK_ROW_AUTO: usize = BANK_ROW_MAX + 1;
+const BANK_REMOVE_AMOUNTS: [(&str, u64); 4] = [
+    ("$10,000", 10_000),
+    ("$100,000", 100_000),
+    ("$1,000,000", 1_000_000),
+    ("$10,000,000", 10_000_000),
+];
+const BANK_ROW_REMOVE: usize = BANK_ROW_AUTO + 1;
+const BANK_ROW_RESET_100K: usize = BANK_ROW_REMOVE + BANK_REMOVE_AMOUNTS.len();
+
+/// Periodic top-up amounts & interval for "Auto pocket cash" and "Auto bank money".
+const AUTO_POCKET_CASH: u32 = 5_000;
+const AUTO_BANK_CASH: u64 = 100_000;
 const AUTO_CASH_MS: u64 = 3000;
-/// After the toggle: one "Remove" row per amount, then "Remove all cash".
-const MONEY_REMOVE: usize = MONEY_AUTO + 1;
-const MONEY_REMOVE_ALL: usize = MONEY_REMOVE + CASH_AMOUNTS.len();
 /// Whether noclip is on (for the unload hook, which can't reach the menu's state).
 static NOCLIP_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 const WORLD_TELEPORT: usize = 0;
@@ -341,16 +369,17 @@ const PLAYER_HEAL: usize = 0;
 const PLAYER_INVINCIBLE: usize = 1;
 const PLAYER_AMMO: usize = 2;
 const PLAYER_STAMINA: usize = 3;
-const PLAYER_RUN: usize = 4;
-const PLAYER_BULLET: usize = 5;
-const PLAYER_FIRE: usize = 6;
-const PLAYER_EXPLOSION: usize = 7;
-const PLAYER_FALL: usize = 8;
-const PLAYER_RAGDOLL: usize = 9;
-const PLAYER_CHARACTER: usize = 10;
-const PLAYER_RELATIONSHIP: usize = 11;
-const PLAYER_CRIMINAL: usize = 12;
-const PLAYER_NOCLIP: usize = 13;
+const PLAYER_FOCUS: usize = 4;
+const PLAYER_RUN: usize = 5;
+const PLAYER_BULLET: usize = 6;
+const PLAYER_FIRE: usize = 7;
+const PLAYER_EXPLOSION: usize = 8;
+const PLAYER_FALL: usize = 9;
+const PLAYER_RAGDOLL: usize = 10;
+const PLAYER_CHARACTER: usize = 11;
+const PLAYER_RELATIONSHIP: usize = 12;
+const PLAYER_CRIMINAL: usize = 13;
+const PLAYER_NOCLIP: usize = 14;
 /// Noclip speeds, m/s: normal and while sprint is held.
 const NOCLIP_SPEED: f32 = 10.0;
 const NOCLIP_FAST: f32 = 40.0;
@@ -420,8 +449,10 @@ struct TrainerMenu {
     no_npcs: bool,
     /// Periodic clearing of the people around the player while `no_npcs` is on.
     no_npcs_task: Option<TaskId>,
-    /// The periodic cash giver while "Auto cash" is on.
+    /// The periodic pocket-cash top-up task while "自动补充身上现金" is on.
     auto_cash_task: Option<TaskId>,
+    /// The periodic bank deposit task while "自动刷银行存款" is on.
+    auto_bank_task: Option<TaskId>,
     /// The cheats ported from the Cheat Engine table.
     cheats: cheats::Cheats,
 }
@@ -652,6 +683,45 @@ fn worn_clothes(g: &Game<'_>, ped: &zrox::Ped<'_>) -> Result<Vec<(u32, String)>>
         .collect())
 }
 
+/// Formats a signed dollar amount with thousand separators (e.g. `$1,234,567`).
+fn fmt_money(amount: i64) -> String {
+    let neg = amount < 0;
+    let abs = amount.unsigned_abs();
+    let digits = alloc::format!("{abs}");
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3 + 2);
+    if neg {
+        grouped.push('-');
+    }
+    grouped.push('$');
+    let len = digits.len();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    grouped
+}
+
+/// Shows a user-friendly Chinese notification for wallet operation errors.
+fn report_wallet_err(g: &Game<'_>, err: Error) {
+    match err {
+        Error::Refused(msg) if msg.contains("20,000") => {
+            say(g, "身上现金已达 $20,000 安全上限，大额资金请前往「银行账户」");
+        }
+        Error::Refused(msg) if msg.contains("999,999,999") => {
+            say(g, "银行账户余额已达 $999,999,999 上限");
+        }
+        Error::Refused(msg) if msg.contains("minimum") => {
+            say(g, "银行账户已处于最低安全余额");
+        }
+        Error::NotFound => say(g, "暂未找到该资金槽位，请确认已进入剧情存档"),
+        Error::NotReady => say(g, "角色背包尚未就绪，请稍后再试"),
+        Error::Unsupported(_) => say(g, "当前游戏版本暂不支持该钱包底层读写"),
+        other => say(g, &alloc::format!("钱包操作失败: {other}")),
+    }
+}
+
 /// Logs `msg` and shows it on screen.
 fn say(g: &Game<'_>, msg: &str) {
     zrox::log!("{msg}");
@@ -713,6 +783,7 @@ impl TrainerMenu {
                 Row::toggle("角色无敌", me.is_invincible()?).description("免疫来自任何来源的伤害。"),
                 Row::toggle("无限弹药", me.has_infinite_ammo()).description("无需换弹，且备弹永远不会减少。"),
                 Row::toggle("无限体力", me.has_infinite_stamina()?).description("冲刺与游泳永远不会耗尽体力。"),
+                Row::toggle("无限专注", g.has_infinite_focus()).description("开启专注模式时不消耗专注槽（不改动上限，正常充能不受影响）。"),
                 Row::toggle("快速奔跑", me.run_speed() > 1.0).description("奔跑速度提升至原本的 1.5 倍。"),
                 Row::toggle("防弹保护", me.is_proof(DamageType::BULLET)?).description("免疫枪械子弹伤害。"),
                 Row::toggle("防火保护", me.is_proof(DamageType::FIRE)?).description("免疫火焰灼烧伤害。"),
@@ -728,26 +799,108 @@ impl TrainerMenu {
         ))
     }
 
-    /// The money page: the amounts to give, and auto cash.
+    fn read_cash_and_bank(&self, g: &Game<'_>) -> (Option<i64>, Option<i64>) {
+        if let Ok(b) = g.wallet_balances() {
+            return (Some(b.cash), Some(b.bank));
+        }
+        let cash = g.player().and_then(|p| p.cash()).ok().map(i64::from);
+        (cash, None)
+    }
+
+    /// The money hub: separate Pocket Cash and Bank Account (BuckMe) submenus with live balances.
     fn money_page(&self, g: &Game<'_>) -> Page {
-        let have = g.player().and_then(|p| p.cash()).ok();
-        let mut rows: Vec<Row> = CASH_AMOUNTS
+        let (cash, bank) = self.read_cash_and_bank(g);
+        let cash_detail = cash.map(fmt_money).unwrap_or_else(|| String::from("未知"));
+        let bank_detail = bank.map(fmt_money).unwrap_or_else(|| String::from("未知"));
+        Page::new(
+            MONEY,
+            "金钱管理",
+            alloc::vec![
+                Row::submenu("身上现金")
+                    .detail(cash_detail)
+                    .description("管理随身钱包现金（故事模式安全上限 $20,000，超出可能影响商店付款）。"),
+                Row::submenu("银行账户 (BuckMe)")
+                    .detail(bank_detail)
+                    .description("管理 BuckMe 银行账户存款（上限 $999,999,999，大额消费优先从银行扣款）。"),
+            ],
+        )
+    }
+
+    /// Pocket Cash page (`MONEY_CASH`).
+    fn money_cash_page(&self, g: &Game<'_>) -> Page {
+        let (cash, _) = self.read_cash_and_bank(g);
+        let mut rows: Vec<Row> = POCKET_GIVE_AMOUNTS
             .iter()
-            .map(|(label, _)| Row::action(alloc::format!("给予 {label}")).description("向钱包添加对应金额的现金。"))
+            .map(|(label, _)| {
+                Row::action(alloc::format!("增加现金 {label}"))
+                    .description("向随身钱包增加现金（自动限制不超过 $20,000 安全上限）。")
+            })
             .collect();
         rows.push(
-            Row::toggle("自动刷钱", self.auto_cash_task.is_some())
-                .description(alloc::format!("开启后每 {} 秒自动增加 ${AUTO_CASH}。", AUTO_CASH_MS / 1000)),
+            Row::action("补满身上现金 ($20,000 上限)")
+                .description("将随身钱包直接补充至 $20,000 安全上限。"),
         );
-        rows.extend(CASH_AMOUNTS.iter().map(|(label, _)| {
-            Row::action(alloc::format!("扣除 {label}")).description("从钱包扣除对应金额的现金。")
+        rows.push(
+            Row::toggle("自动补充身上现金", self.auto_cash_task.is_some()).description(alloc::format!(
+                "开启后每 {} 秒自动将身上现金补充至多 ${AUTO_POCKET_CASH}（上限 $20,000）。",
+                AUTO_CASH_MS / 1000
+            )),
+        );
+        rows.extend(POCKET_REMOVE_AMOUNTS.iter().map(|(label, _)| {
+            Row::action(alloc::format!("扣除现金 {label}")).description("从随身钱包扣除对应现金。")
         }));
-        rows.push(Row::action("清空全部现金").description("将钱包现金清零。"));
-        let title = match have {
-            Some(c) => alloc::format!("金钱管理 (${c})"),
-            None => alloc::string::String::from("金钱管理"),
+        rows.push(Row::action("清空全部身上现金").description("将随身钱包现金清零（不影响银行存款）。"));
+        let title = match cash {
+            Some(c) => alloc::format!("身上现金 ({} / $20,000)", fmt_money(c)),
+            None => String::from("身上现金 (上限 $20,000)"),
         };
-        Page::new(MONEY, title, rows)
+        Page::new(MONEY_CASH, title, rows)
+    }
+
+    fn refresh_bank_title(&self, g: &Game<'_>, menu: &mut Menu) {
+        if let Some(p) = menu.page_mut() {
+            let (_, bank) = self.read_cash_and_bank(g);
+            p.title = match bank {
+                Some(b) => alloc::format!("银行账户 ({})", fmt_money(b)),
+                None => String::from("银行账户 (BuckMe)"),
+            };
+        }
+    }
+
+    /// Bank Account / BuckMe page (`MONEY_BANK`).
+    fn money_bank_page(&self, g: &Game<'_>) -> Page {
+        let (_, bank) = self.read_cash_and_bank(g);
+        let mut rows: Vec<Row> = BANK_ADD_AMOUNTS
+            .iter()
+            .map(|(label, _)| {
+                Row::action(alloc::format!("银行存入 {label}"))
+                    .description("向 BuckMe 银行账户存入资金（上限 $999,999,999）。")
+            })
+            .collect();
+        rows.push(
+            Row::action("银行拉满 ($999,999,999)")
+                .description("将银行账户总存款设为 $999,999,999 上限。"),
+        );
+        rows.push(
+            Row::toggle("自动刷银行存款", self.auto_bank_task.is_some()).description(alloc::format!(
+                "开启后每 {} 秒向银行账户自动存入 {}。",
+                AUTO_CASH_MS / 1000,
+                fmt_money(AUTO_BANK_CASH as i64)
+            )),
+        );
+        rows.extend(BANK_REMOVE_AMOUNTS.iter().map(|(label, _)| {
+            Row::action(alloc::format!("银行扣除 {label}"))
+                .description("从银行账户扣除对应资金（各资金槽至少保留 $1）。")
+        }));
+        rows.push(
+            Row::action("重置银行余额为 $100,000")
+                .description("将银行账户总存款快速调整回 $100,000。"),
+        );
+        let title = match bank {
+            Some(b) => alloc::format!("银行账户 ({})", fmt_money(b)),
+            None => String::from("银行账户 (BuckMe)"),
+        };
+        Page::new(MONEY_BANK, title, rows)
     }
 
     fn relationship_rows(&self) -> Vec<Row> {
@@ -910,7 +1063,7 @@ impl MenuHandler for TrainerMenu {
                 Row::submenu("载具功能").description("修复、翻正、推进、载具无敌、引擎与动力。"),
                 Row::submenu("武器装备").description("选择并获取游戏内武器。"),
                 Row::submenu("世界控制").description("标记点传送、时间、天气、慢动作、跳任务。"),
-                Row::submenu("金钱管理").description("增减现金或开启自动刷钱。"),
+                Row::submenu("金钱管理").description("区分管理身上现金（上限 $20,000）与银行账户资金（上限 $999,999,999）。"),
             ]
             .into_iter()
             .chain(cheats::Cheats::main_rows())
@@ -1030,30 +1183,112 @@ impl MenuHandler for TrainerMenu {
             }
             Event::Selected { page: MAIN, row: MAIN_WORLD } => menu.push(self.world_page(g)),
             Event::Selected { page: MAIN, row: MAIN_MONEY } => menu.push(self.money_page(g)),
-            Event::Selected { page: MONEY, row } if row < CASH_AMOUNTS.len() => {
-                let (label, amount) = CASH_AMOUNTS[row];
-                g.player()?.give_cash(amount)?;
-                say(g, &alloc::format!("+{label}"));
+            Event::Selected { page: MONEY, row: MONEY_HUB_CASH } => {
+                menu.push(self.money_cash_page(g));
             }
-            Event::Selected { page: MONEY, row } if (MONEY_REMOVE..=MONEY_REMOVE_ALL).contains(&row) => {
-                let me = g.player()?;
-                let amount = CASH_AMOUNTS.get(row - MONEY_REMOVE).map_or(u32::MAX, |&(_, a)| a);
-                match me.take_cash(amount)? {
-                    0 => say(g, "钱包内没有可扣除的现金"),
-                    taken => say(g, &alloc::format!("-${taken}")),
+            Event::Selected { page: MONEY, row: MONEY_HUB_BANK } => {
+                menu.push(self.money_bank_page(g));
+            }
+            Event::Selected { page: MONEY_CASH, row } if row <= POCKET_ROW_MAX => {
+                let amount = POCKET_GIVE_AMOUNTS
+                    .get(row)
+                    .map_or(zrox::wallet::POCKET_CASH_CAP as u32, |&(_, a)| a);
+                match g.player()?.give_pocket_cash(amount) {
+                    Ok(added) => say(g, &alloc::format!("身上现金 +{}", fmt_money(added as i64))),
+                    Err(e) => report_wallet_err(g, e),
                 }
             }
-            Event::Toggled { page: MONEY, row: MONEY_AUTO, on } => {
+            Event::Selected { page: MONEY_CASH, row }
+                if (POCKET_ROW_REMOVE..=POCKET_ROW_CLEAR).contains(&row) =>
+            {
+                let me = g.player()?;
+                let amount = POCKET_REMOVE_AMOUNTS
+                    .get(row - POCKET_ROW_REMOVE)
+                    .map_or(u32::MAX, |&(_, a)| a);
+                match me.take_pocket_cash(amount) {
+                    Ok(0) => say(g, "身上钱包内没有可扣除的现金"),
+                    Ok(taken) => say(g, &alloc::format!("身上现金 -{}", fmt_money(taken as i64))),
+                    Err(e) => report_wallet_err(g, e),
+                }
+            }
+            Event::Toggled { page: MONEY_CASH, row: POCKET_ROW_AUTO, on } => {
                 if let Some(id) = self.auto_cash_task.take() {
                     g.cancel(id);
                 }
                 if on {
                     self.auto_cash_task = Some(g.every(AUTO_CASH_MS, |g| {
-                        let _ = g.player().and_then(|p| p.give_cash(AUTO_CASH));
+                        let _ = g.player().and_then(|p| p.give_pocket_cash(AUTO_POCKET_CASH));
                         Ok(Flow::Continue)
                     }));
                 }
-                say(g, &alloc::format!("自动刷钱: {}", on_off(on)));
+                say(g, &alloc::format!("自动补充身上现金: {}", on_off(on)));
+            }
+            Event::Selected { page: MONEY_BANK, row } if row < BANK_ADD_AMOUNTS.len() => {
+                let (_, amount) = BANK_ADD_AMOUNTS[row];
+                match g.player()?.add_bank(amount) {
+                    Ok((_, after)) => {
+                        say(
+                            g,
+                            &alloc::format!(
+                                "银行存入 +{}，当前余额 {}",
+                                fmt_money(amount as i64),
+                                fmt_money(after)
+                            ),
+                        );
+                        self.refresh_bank_title(g, menu);
+                    }
+                    Err(e) => report_wallet_err(g, e),
+                }
+            }
+            Event::Selected { page: MONEY_BANK, row: BANK_ROW_MAX } => {
+                match g.player()?.set_bank(zrox::wallet::BANK_CAP) {
+                    Ok((_, after)) => {
+                        say(g, &alloc::format!("银行账户已设满：{}", fmt_money(after)));
+                        self.refresh_bank_title(g, menu);
+                    }
+                    Err(e) => report_wallet_err(g, e),
+                }
+            }
+            Event::Selected { page: MONEY_BANK, row }
+                if (BANK_ROW_REMOVE..BANK_ROW_RESET_100K).contains(&row) =>
+            {
+                let (_, amount) = BANK_REMOVE_AMOUNTS[row - BANK_ROW_REMOVE];
+                match g.player()?.take_bank(amount) {
+                    Ok((before, after)) => {
+                        let diff = (before - after).max(0);
+                        say(
+                            g,
+                            &alloc::format!(
+                                "银行扣除 -{}，当前余额 {}",
+                                fmt_money(diff),
+                                fmt_money(after)
+                            ),
+                        );
+                        self.refresh_bank_title(g, menu);
+                    }
+                    Err(e) => report_wallet_err(g, e),
+                }
+            }
+            Event::Selected { page: MONEY_BANK, row: BANK_ROW_RESET_100K } => {
+                match g.player()?.set_bank(100_000) {
+                    Ok((_, after)) => {
+                        say(g, &alloc::format!("银行账户已重置为 {}", fmt_money(after)));
+                        self.refresh_bank_title(g, menu);
+                    }
+                    Err(e) => report_wallet_err(g, e),
+                }
+            }
+            Event::Toggled { page: MONEY_BANK, row: BANK_ROW_AUTO, on } => {
+                if let Some(id) = self.auto_bank_task.take() {
+                    g.cancel(id);
+                }
+                if on {
+                    self.auto_bank_task = Some(g.every(AUTO_CASH_MS, |g| {
+                        let _ = g.player().and_then(|p| p.add_bank(AUTO_BANK_CASH));
+                        Ok(Flow::Continue)
+                    }));
+                }
+                say(g, &alloc::format!("自动刷银行存款: {}", on_off(on)));
             }
             Event::Toggled { page: MAIN, row: MAIN_BLOCK_INPUT, on } => {
                 g.set_block_game_input_in_menu(on);
@@ -1448,6 +1683,7 @@ impl MenuHandler for TrainerMenu {
                     PLAYER_INVINCIBLE => me.set_invincible(on).map(|_| "角色无敌"),
                     PLAYER_AMMO => me.set_infinite_ammo(on).map(|_| "无限弹药"),
                     PLAYER_STAMINA => me.set_infinite_stamina(on).map(|_| "无限体力"),
+                    PLAYER_FOCUS => g.set_infinite_focus(on).map(|_| "无限专注"),
                     PLAYER_RUN => me.set_run_speed(if on { FAST_RUN } else { 1.0 }).map(|_| "快速奔跑"),
                     PLAYER_BULLET => me.set_proof(DamageType::BULLET, on).map(|_| "防弹保护"),
                     PLAYER_FIRE => me.set_proof(DamageType::FIRE, on).map(|_| "防火保护"),

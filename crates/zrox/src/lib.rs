@@ -50,6 +50,7 @@ mod error;
 pub mod events;
 pub mod files;
 pub mod fire;
+mod focus_hook;
 mod game;
 mod groups;
 pub mod hot;
@@ -81,6 +82,7 @@ mod spawn;
 mod streaming;
 mod vehicle_style;
 mod vehicles;
+pub mod wallet;
 pub mod weapons;
 pub mod world;
 

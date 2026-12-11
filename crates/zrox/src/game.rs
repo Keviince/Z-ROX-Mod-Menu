@@ -558,6 +558,22 @@ impl<'r> Game<'r> {
         })
     }
 
+    /// Enables or disables Infinite Focus (combats/ability focus meter never drains while on).
+    pub fn set_infinite_focus(&self, on: bool) -> Result<()> {
+        crate::focus_hook::set_enabled(on)
+    }
+
+    /// Whether Infinite Focus is currently active.
+    pub fn has_infinite_focus(&self) -> bool {
+        crate::focus_hook::is_enabled()
+    }
+
+    /// Reads the player's current story-mode currency balances (pocket cash, bank, stash, total).
+    pub fn wallet_balances(&self) -> Result<crate::wallet::Balances> {
+        let _ = self.player()?;
+        crate::wallet::read_balances()
+    }
+
     /// Spawns a vehicle of a loaded vehicle model at `at`, facing `heading` (radians), and returns it.
     ///
     /// If the model isn't in memory Z-ROX requests it and returns [`Error::ModelStreaming`];
@@ -1033,6 +1049,52 @@ impl Player<'_> {
     /// The run speed set with [`Player::set_run_speed`] (1.0 when not set).
     pub fn run_speed(&self) -> f32 {
         self.state.borrow().abilities.run.unwrap_or(1.0)
+    }
+
+    fn wallet_inventory(&self) -> Result<usize> {
+        let ped = self.live()?;
+        // SAFETY: `live` checked the ped.
+        let inv = unsafe { engine::inventory(ped) };
+        if inv == 0 {
+            Err(Error::NoInventory)
+        } else {
+            Ok(inv)
+        }
+    }
+
+    /// Adds up to `amount` pocket cash (clamped to [`crate::wallet::POCKET_CASH_CAP`], `$20,000`).
+    pub fn give_pocket_cash(&self, amount: u32) -> Result<u32> {
+        let inv = self.wallet_inventory()?;
+        // SAFETY: `wallet_inventory` verified a live ped inventory.
+        unsafe { crate::wallet::give_pocket_cash(inv, amount) }
+    }
+
+    /// Takes up to `amount` pocket cash from the player's wallet.
+    pub fn take_pocket_cash(&self, amount: u32) -> Result<u32> {
+        let inv = self.wallet_inventory()?;
+        // SAFETY: `wallet_inventory` verified a live ped inventory.
+        unsafe { crate::wallet::take_pocket_cash(inv, amount) }
+    }
+
+    /// Adds up to `amount` to the player's bank account (clamped to [`crate::wallet::BANK_CAP`]).
+    pub fn add_bank(&self, amount: u64) -> Result<(i64, i64)> {
+        let inv = self.wallet_inventory()?;
+        // SAFETY: `wallet_inventory` verified a live ped inventory.
+        unsafe { crate::wallet::add_bank(inv, amount) }
+    }
+
+    /// Takes up to `amount` from the player's bank account (keeping at least `$1` per stack).
+    pub fn take_bank(&self, amount: u64) -> Result<(i64, i64)> {
+        let inv = self.wallet_inventory()?;
+        // SAFETY: `wallet_inventory` verified a live ped inventory.
+        unsafe { crate::wallet::take_bank(inv, amount) }
+    }
+
+    /// Sets the player's bank account balance toward `target` (`1..=BANK_CAP`).
+    pub fn set_bank(&self, target: u64) -> Result<(i64, i64)> {
+        let inv = self.wallet_inventory()?;
+        // SAFETY: `wallet_inventory` verified a live ped inventory.
+        unsafe { crate::wallet::set_bank(inv, target) }
     }
 
     fn keep(&self, f: impl FnOnce(&mut Abilities)) {
