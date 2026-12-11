@@ -1234,6 +1234,7 @@ mod pad_share {
 #[derive(Default)]
 struct PadMenu {
     prev: u8,
+    ignore_held: u8,
     repeat_at: u64,
     /// Whether the blocking was logged since the menu opened.
     blocking: bool,
@@ -1243,12 +1244,19 @@ impl PadMenu {
     /// Whether RB + D-pad left was just pressed (open or close), and the menu keys the buttons
     /// mean while the menu is open (holding up/down/LB/RB repeats).
     fn poll(&mut self, held: u8, now: u64, open: bool) -> (bool, Vec<Key>) {
+        self.ignore_held &= held;
+        let eff_held = held & !self.ignore_held;
         let down = held & !self.prev;
         self.prev = held;
         let toggle = (held & (PAD_RB | PAD_LEFT)) == (PAD_RB | PAD_LEFT) && (down & (PAD_RB | PAD_LEFT)) != 0;
         let mut keys = Vec::new();
-        if !open || toggle {
-            return (toggle, keys);
+        if toggle {
+            self.ignore_held = held;
+            self.repeat_at = now + REPEAT_DELAY_MS;
+            return (true, keys);
+        }
+        if !open {
+            return (false, keys);
         }
         let repeatable = PAD_UP | PAD_DOWN | PAD_LB | PAD_RB;
         let active_repeat = repeatable & if held & PAD_LEFT != 0 { !PAD_RB } else { u8::MAX };
@@ -1265,16 +1273,16 @@ impl PadMenu {
                 keys.push(Key::PageDown);
             }
             self.repeat_at = now + REPEAT_DELAY_MS;
-        } else if held & active_repeat != 0 && now >= self.repeat_at {
-            if held & PAD_UP != 0 {
+        } else if eff_held & active_repeat != 0 && now >= self.repeat_at {
+            if eff_held & PAD_UP != 0 {
                 keys.push(Key::Up);
-            } else if held & PAD_DOWN != 0 {
+            } else if eff_held & PAD_DOWN != 0 {
                 keys.push(Key::Down);
             }
-            if held & PAD_LB != 0 {
+            if eff_held & PAD_LB != 0 {
                 keys.push(Key::PageUp);
             }
-            if held & PAD_RB != 0 && held & PAD_LEFT == 0 {
+            if eff_held & PAD_RB != 0 && held & PAD_LEFT == 0 {
                 keys.push(Key::PageDown);
             }
             self.repeat_at = now + REPEAT_INTERVAL_MS;
@@ -1285,7 +1293,7 @@ impl PadMenu {
         if down & PAD_B != 0 || (down & PAD_LEFT != 0 && held & PAD_RB == 0) {
             keys.push(Key::Escape);
         }
-        (toggle, keys)
+        (false, keys)
     }
 }
 
