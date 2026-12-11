@@ -21,6 +21,7 @@ DEFAULT_SCAN_FILES = [
     REPO_ROOT / "mods/examples/trainer/src/cheats.rs",
     MENU_HX,
     REPO_ROOT / "crates/zrox/src/runtime.rs",
+    REPO_ROOT / "crates/zrox/src/catalog.rs",
 ]
 
 GOOGLE_FONTS_CSS2_URL = "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;700"

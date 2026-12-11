@@ -38,6 +38,31 @@ pub enum HookStatus {
     AlreadyPatched,
 }
 
+/// One `call rel32` (`0xE8`) site to chain onto whatever target it currently calls.
+#[derive(Clone, Copy)]
+pub struct ChainCallSite {
+    pub call_rva: u32,
+    pub replacement: *const c_void,
+    pub prev_out: &'static AtomicUsize,
+}
+
+/// Saved original bytes for chained call-site hooks, allowing clean restoration on unload.
+pub struct ChainHandle {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    patches: alloc::vec::Vec<(usize, [u8; 5])>,
+}
+
+impl ChainHandle {
+    /// Restores all patched `call rel32` sites back to their pre-hook bytes.
+    ///
+    /// # Safety
+    /// The target game code pages must still be mapped.
+    pub unsafe fn restore(&mut self) {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        imp::restore_chain(&mut self.patches);
+    }
+}
+
 /// Returns the mapped game image base address, or `0` if the mod is not linked.
 pub fn game_base() -> usize {
     if crate::link::is_linked() {
@@ -422,6 +447,123 @@ mod imp {
 
         Ok(Some(tramp.cast()))
     }
+
+    pub unsafe fn chain_call_sites(
+        image_base: usize,
+        image_size: usize,
+        sites: &[ChainCallSite],
+    ) -> Result<ChainHandle, String> {
+        let api = win32::api().ok_or_else(|| String::from("host Win32 APIs unavailable"))?;
+        if sites.is_empty() {
+            return Ok(ChainHandle { patches: Vec::new() });
+        }
+        if sites.len() * RELAY_LEN > PAGE_LEN {
+            return Err(format!("too many chained call redirects ({})", sites.len()));
+        }
+
+        let mut prepared = Vec::with_capacity(sites.len());
+        for site in sites {
+            let site_end = (site.call_rva as usize)
+                .checked_add(BRANCH_LEN)
+                .ok_or_else(|| String::from("site RVA overflow"))?;
+            if site_end > image_size {
+                return Err(format!("site RVA {:#x} outside image", site.call_rva));
+            }
+            let from = image_base + site.call_rva as usize;
+            let cur = core::slice::from_raw_parts(from as *const u8, BRANCH_LEN);
+            if cur[0] != Opcode::Call as u8 {
+                return Err(format!(
+                    "site {:#x} is not a call rel32 (found {:02x?})",
+                    site.call_rva, cur
+                ));
+            }
+            let orig: [u8; BRANCH_LEN] = [cur[0], cur[1], cur[2], cur[3], cur[4]];
+            let rel = i32::from_le_bytes([orig[1], orig[2], orig[3], orig[4]]) as isize;
+            let prev = (from + BRANCH_LEN).wrapping_add_signed(rel);
+            prepared.push((from, orig, prev, site));
+        }
+
+        let relay_page = alloc_near(image_base, image_size)?;
+        let mut patches = Vec::with_capacity(prepared.len());
+        for (i, &(from, orig, prev, site)) in prepared.iter().enumerate() {
+            let relay_addr = relay_page as usize + i * RELAY_LEN;
+            let Some(encoded) = encode_branch(from, relay_addr, Opcode::Call) else {
+                (api.virtual_free)(relay_page.cast(), 0, MEM_RELEASE);
+                return Err(format!(
+                    "relay {relay_addr:#x} out of rel32 range from {from:#x}"
+                ));
+            };
+            let stub = encode_relay(site.replacement);
+            core::ptr::copy_nonoverlapping(stub.as_ptr(), relay_addr as *mut u8, RELAY_LEN);
+            site.prev_out.store(prev, Ordering::Release);
+            patches.push((from, orig, encoded));
+        }
+
+        let mut old_relay = 0u32;
+        if (api.virtual_protect)(
+            relay_page.cast(),
+            PAGE_LEN,
+            PAGE_EXECUTE_READ,
+            &mut old_relay,
+        ) == 0
+        {
+            (api.virtual_free)(relay_page.cast(), 0, MEM_RELEASE);
+            return Err(String::from("VirtualProtect(RX) on relay page failed"));
+        }
+        (api.flush_instruction_cache)((api.get_current_process)(), relay_page.cast(), PAGE_LEN);
+
+        let mut saved = Vec::with_capacity(patches.len());
+        for (from, orig, encoded) in patches {
+            let mut old = 0u32;
+            if (api.virtual_protect)(
+                from as *const c_void,
+                BRANCH_LEN,
+                PAGE_EXECUTE_READWRITE,
+                &mut old,
+            ) == 0
+            {
+                return Err(format!("VirtualProtect(RWX) at {from:#x} failed"));
+            }
+            core::ptr::copy_nonoverlapping(encoded.as_ptr(), from as *mut u8, BRANCH_LEN);
+            let mut unused = 0u32;
+            (api.virtual_protect)(from as *const c_void, BRANCH_LEN, old, &mut unused);
+            (api.flush_instruction_cache)(
+                (api.get_current_process)(),
+                from as *const c_void,
+                BRANCH_LEN,
+            );
+            saved.push((from, orig));
+        }
+
+        Ok(ChainHandle { patches: saved })
+    }
+
+    pub unsafe fn restore_chain(patches: &mut Vec<(usize, [u8; 5])>) {
+        let Some(api) = win32::api() else {
+            patches.clear();
+            return;
+        };
+        for &(from, orig) in patches.iter() {
+            let mut old = 0u32;
+            if (api.virtual_protect)(
+                from as *const c_void,
+                BRANCH_LEN,
+                PAGE_EXECUTE_READWRITE,
+                &mut old,
+            ) != 0
+            {
+                core::ptr::copy_nonoverlapping(orig.as_ptr(), from as *mut u8, BRANCH_LEN);
+                let mut unused = 0u32;
+                (api.virtual_protect)(from as *const c_void, BRANCH_LEN, old, &mut unused);
+                (api.flush_instruction_cache)(
+                    (api.get_current_process)(),
+                    from as *const c_void,
+                    BRANCH_LEN,
+                );
+            }
+        }
+        patches.clear();
+    }
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -466,6 +608,17 @@ mod imp {
     ) -> Result<Option<*const c_void>, String> {
         Err(String::from("runtime hooks are only supported on Windows x86_64"))
     }
+
+    pub unsafe fn chain_call_sites(
+        _image_base: usize,
+        _image_size: usize,
+        _sites: &[ChainCallSite],
+    ) -> Result<ChainHandle, String> {
+        Err(String::from("runtime hooks are only supported on Windows x86_64"))
+    }
 }
 
-pub use imp::{detour_prologue, is_branch_patched, is_prologue_patched, redirect_with_tail_jumps};
+pub use imp::{
+    chain_call_sites, detour_prologue, is_branch_patched, is_prologue_patched,
+    redirect_with_tail_jumps,
+};

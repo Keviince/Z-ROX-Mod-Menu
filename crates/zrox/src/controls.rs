@@ -140,6 +140,11 @@ pub(crate) fn disable_with_related_raw(control: Control) {
 
 /// Enables a disabled control action again.
 pub fn enable(_: &Game<'_>, control: Control) {
+    enable_raw(control);
+}
+
+/// Thread-safe internal helper to restore a disabled control action from the runtime.
+pub(crate) fn enable_raw(control: Control) {
     let mut a = Args::new();
     a.i32(PAD).u32(control.0);
     // SAFETY: (i32 pad, u32 control).

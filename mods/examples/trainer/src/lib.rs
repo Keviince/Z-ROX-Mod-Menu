@@ -359,6 +359,9 @@ const RELATIONSHIP: u32 = 8;
 const CRIMINAL: u32 = 9;
 const CLOTHES: u32 = 10;
 const CLOTHES_PART: u32 = 11;
+const SPAWN_HUB: u32 = 13;
+const SPAWN_TYPES: u32 = 14;
+const SPAWN_MAKES: u32 = 15;
 /// Unnamed worn parts known to be clothing (most people's clothes have no item name).
 const KNOWN_CLOTHING: [(u32, &str); 2] = [(0x016A_3A89, "短裤 (Shorts)"), (0xD4E2_C10D, "衬衫 (Shirt)")];
 /// Characters for the Character page: the name shown and the ped model.
@@ -375,6 +378,14 @@ const FAST_RUN: f32 = 1.5;
 struct TrainerMenu {
     /// Every vehicle model, read when the picker first opens.
     vehicles: Vec<VehicleModel>,
+    /// Active vehicle subset being browsed/searched on `SPAWN` (all, one type, or one brand).
+    spawn_scope: Vec<VehicleModel>,
+    /// Categories listed on `SPAWN_TYPES`, in row order.
+    spawn_types: Vec<catalog::VehicleCategory>,
+    /// All grouped brands `(name, vehicle count)` for `SPAWN_MAKES`.
+    spawn_makes_all: Vec<(String, usize)>,
+    /// Filtered brands currently shown on `SPAWN_MAKES`, in row order.
+    spawn_makes_listed: Vec<String>,
     /// The models on the picker page, in row order.
     listed: Vec<Model>,
     /// The weapons on the weapons page, in row order.
@@ -648,15 +659,37 @@ fn say(g: &Game<'_>, msg: &str) {
 }
 
 impl TrainerMenu {
-    /// Fills the picker with the vehicles matching `query`.
+    /// Fills the picker with the vehicles in `spawn_scope` matching `query`.
     fn list(&mut self, query: &str) -> Vec<Row> {
-        let found = catalog::search(&self.vehicles, query);
+        let found = catalog::search(&self.spawn_scope, query);
         self.listed = found.iter().map(|v| v.model).collect();
         found
             .into_iter()
             .map(|v| {
                 let name = if v.name.is_empty() { v.label() } else { v.name.clone() };
                 Row::action(name).detail(v.make.clone())
+            })
+            .collect()
+    }
+
+    /// Fills `SPAWN_MAKES` with brands matching `query` (supports Pinyin initials/full/text).
+    fn list_makes(&mut self, query: &str) -> Vec<Row> {
+        let mut matched: Vec<(u8, usize)> = self
+            .spawn_makes_all
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (make, _))| catalog::search_text(make, query).map(|rank| (rank, idx)))
+            .collect();
+        matched.sort_by_key(|&(rank, idx)| (rank, idx));
+        self.spawn_makes_listed = matched
+            .iter()
+            .map(|&(_, idx)| self.spawn_makes_all[idx].0.clone())
+            .collect();
+        matched
+            .into_iter()
+            .map(|(_, idx)| {
+                let (ref make, count) = self.spawn_makes_all[idx];
+                Row::submenu(make.clone()).detail(alloc::format!("{count} 辆"))
             })
             .collect()
     }
@@ -872,7 +905,7 @@ impl MenuHandler for TrainerMenu {
             "Z-ROX",
             alloc::vec![
                 cheats::Cheats::fps_row(),
-                Row::submenu("刷出载具").description("按英文名搜索并生成载具至身前。"),
+                Row::submenu("刷出载具").description("按类型/品牌分类浏览，或通过拼音缩写/全称/英文搜索生成载具。"),
                 Row::submenu("角色属性").description("生命、无敌、无限弹药、体力、移速、免疫、换角。"),
                 Row::submenu("载具功能").description("修复、翻正、推进、载具无敌、引擎与动力。"),
                 Row::submenu("武器装备").description("选择并获取游戏内武器。"),
@@ -907,8 +940,80 @@ impl MenuHandler for TrainerMenu {
                 if self.vehicles.is_empty() {
                     self.vehicles = g.vehicle_models();
                 }
+                let total = self.vehicles.len();
+                let hub_rows = alloc::vec![
+                    Row::submenu("搜索全部载具")
+                        .detail(alloc::format!("{total} 辆"))
+                        .description("支持中文拼音缩写（如 cws/glbz）、拼音全称或英文直接搜索全部载具。"),
+                    Row::submenu("按载具类型分类")
+                        .description("按跑车与超跑、肌肉车、轿车、SUV越野、摩托、飞机、船只、警用军用等类型浏览。"),
+                    Row::submenu("按载具品牌分类")
+                        .description("按载具制造商/品牌分组浏览（支持拼音搜索品牌名）。"),
+                ];
+                menu.push(Page::new(SPAWN_HUB, "刷出载具", hub_rows));
+            }
+            Event::Selected { page: SPAWN_HUB, row: 0 } => {
+                self.spawn_scope = self.vehicles.clone();
                 let rows = self.list("");
-                menu.push(Page::new(SPAWN, "刷出载具 (输入英文搜索)", rows).with_search());
+                menu.push(Page::new(SPAWN, "全部载具 (拼音/缩写/英文搜索)", rows).with_search());
+            }
+            Event::Selected { page: SPAWN_HUB, row: 1 } => {
+                let groups = catalog::group_by_category(&self.vehicles);
+                self.spawn_types = groups.iter().map(|(cat, _)| *cat).collect();
+                let rows: Vec<Row> = groups
+                    .into_iter()
+                    .map(|(cat, items)| {
+                        Row::submenu(cat.label())
+                            .detail(alloc::format!("{} 辆", items.len()))
+                            .description("进入该载具分类，支持在分类内继续拼音/英文筛选。")
+                    })
+                    .collect();
+                menu.push(Page::new(SPAWN_TYPES, "按类型刷车", rows));
+            }
+            Event::Selected { page: SPAWN_HUB, row: 2 } => {
+                let groups = catalog::group_by_make(&self.vehicles);
+                self.spawn_makes_all = groups
+                    .into_iter()
+                    .map(|(make, items)| (make, items.len()))
+                    .collect();
+                let rows = self.list_makes("");
+                menu.push(Page::new(SPAWN_MAKES, "按品牌刷车 (支持拼音搜索)", rows).with_search());
+            }
+            Event::Selected { page: SPAWN_TYPES, row } => {
+                if let Some(&cat) = self.spawn_types.get(row) {
+                    self.spawn_scope = self
+                        .vehicles
+                        .iter()
+                        .filter(|v| catalog::classify_vehicle(v) == cat)
+                        .cloned()
+                        .collect();
+                    let rows = self.list("");
+                    menu.push(Page::new(SPAWN, alloc::format!("类型: {}", cat.label()), rows).with_search());
+                }
+            }
+            Event::Search { page: SPAWN_MAKES, text } => {
+                let rows = self.list_makes(&text);
+                if let Some(page) = menu.page_mut() {
+                    page.set_rows(rows);
+                }
+            }
+            Event::Selected { page: SPAWN_MAKES, row } => {
+                if let Some(make) = self.spawn_makes_listed.get(row).cloned() {
+                    self.spawn_scope = self
+                        .vehicles
+                        .iter()
+                        .filter(|v| {
+                            if make == "无品牌 / 其他" {
+                                v.make.trim().is_empty()
+                            } else {
+                                v.make == make
+                            }
+                        })
+                        .cloned()
+                        .collect();
+                    let rows = self.list("");
+                    menu.push(Page::new(SPAWN, alloc::format!("品牌: {make}"), rows).with_search());
+                }
             }
             Event::Selected { page: MAIN, row: MAIN_PLAYER } => menu.push(self.player_page(g)?),
             Event::Selected { page: MAIN, row: MAIN_VEHICLE } => menu.push(Self::vehicle_page(g)),

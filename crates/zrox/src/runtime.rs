@@ -449,6 +449,9 @@ fn init(register: fn(&mut Mod), name: &str, version: &str) -> Phase {
     }
     let home = sys::thread_id();
     crate::log!("running actions on thread {home} (the thread of the first cheat-input call)");
+    if menu.is_some() {
+        crate::pad_hook::install();
+    }
     let mut m = m;
     let menu = m.menu.take();
     let mut state = State::with_model_wait(settings.model_wait_ms);
@@ -514,9 +517,18 @@ impl Runtime {
                 self.state.borrow_mut().prompt_open = false;
             }
             mr.menu.close();
+            mr.repeat.clear();
             mr.queued.clear();
             mr.render();
+            if mr.pad.fallback_blocked {
+                for c in PAD_BLOCKED {
+                    crate::controls::enable_raw(c);
+                }
+                mr.pad.fallback_blocked = false;
+            }
         }
+        crate::pad_hook::set_suppress(false);
+        crate::pad_hook::uninstall();
         if let Some(p) = pad_share::page(now) {
             pad_share::set_open(p, false);
         }
@@ -546,18 +558,24 @@ impl Runtime {
         }
         if let Some(mr) = &mut self.menu {
             // The controller: RB + D-pad left opens and closes the menu; while it is open the
-            // D-pad, A, B, LB and RB drive it. Game controls are blocked when enabled.
+            // D-pad, A, B, LB and RB drive it. Game inputs are suppressed cleanly at the pad
+            // writer boundary when enabled (falling back to PAD_BLOCKED if hooks aren't active).
             let open = mr.menu.is_open();
             let block = block_game_input();
+            let suppress = open && block;
             let page = pad_share::page(now);
             let xinput = xinput_menu_buttons(now);
-            let held = match (page, xinput) {
-                (Some(p), xi) => pad_share::menu_buttons(p) | xi.unwrap_or(0),
-                (None, Some(xi)) => xi,
-                (None, None) => pad_buttons(&table),
+            let hooked_pad = crate::pad_hook::is_installed()
+                .then(|| mask_keyboard_standins(crate::pad_hook::menu_buttons(), &table));
+            let held = match (page, xinput, hooked_pad) {
+                (None, None, None) => pad_buttons(&table),
+                _ => page.map(pad_share::menu_buttons).unwrap_or(0)
+                    | xinput.unwrap_or(0)
+                    | hooked_pad.unwrap_or(0),
             };
+            crate::pad_hook::set_suppress(suppress);
             if let Some(p) = page {
-                pad_share::set_open(p, open && block);
+                pad_share::set_open(p, suppress);
             }
             if xinput.is_some() && !XINPUT_LOGGED.swap(true, Ordering::Relaxed) {
                 crate::log!("pad: reading XInput directly for controller menu navigation");
@@ -568,19 +586,49 @@ impl Runtime {
             let (toggle, pad_keys) = mr.pad.poll(held, now, open);
             if open {
                 if block {
-                    for &c in MENU_BLOCKED_CONTROLS {
-                        crate::controls::disable_with_related_raw(c);
+                    if !crate::pad_hook::is_installed() {
+                        for c in PAD_BLOCKED {
+                            crate::controls::disable_with_related_raw(c);
+                        }
+                        mr.pad.fallback_blocked = true;
+                    } else if mr.pad.fallback_blocked {
+                        for c in PAD_BLOCKED {
+                            crate::controls::enable_raw(c);
+                        }
+                        mr.pad.fallback_blocked = false;
                     }
                     if !mr.pad.blocking {
                         mr.pad.blocking = true;
-                        let how = if page.is_some() { "host + engine controls disabled" } else { "game controls disabled" };
+                        let how = if crate::pad_hook::is_installed() {
+                            if page.is_some() {
+                                "host + 60-120Hz pad-writer suppression"
+                            } else {
+                                "60-120Hz pad-writer suppression"
+                            }
+                        } else if page.is_some() {
+                            "the host holds them back"
+                        } else {
+                            "game controls disabled"
+                        };
                         crate::log!("pad: game input blocked while menu open ({how})");
                     }
                 } else {
+                    if mr.pad.fallback_blocked {
+                        for c in PAD_BLOCKED {
+                            crate::controls::enable_raw(c);
+                        }
+                        mr.pad.fallback_blocked = false;
+                    }
                     mr.pad.blocking = false;
                 }
                 mr.queued.extend(pad_keys.into_iter().map(|k| (k, false)));
             } else {
+                if mr.pad.fallback_blocked {
+                    for c in PAD_BLOCKED {
+                        crate::controls::enable_raw(c);
+                    }
+                    mr.pad.fallback_blocked = false;
+                }
                 mr.pad.blocking = false;
             }
             if toggle {
@@ -776,9 +824,17 @@ impl Runtime {
         if mr.menu.is_open() {
             mr.menu.close();
             mr.repeat.clear();
+            crate::pad_hook::set_suppress(false);
             if let Some(p) = pad_share::page(now) {
                 pad_share::set_open(p, false);
             }
+            if mr.pad.fallback_blocked {
+                for c in PAD_BLOCKED {
+                    crate::controls::enable_raw(c);
+                }
+                mr.pad.fallback_blocked = false;
+            }
+            mr.pad.blocking = false;
             return;
         }
         let game = Game::new(&self.state, now);
@@ -824,7 +880,7 @@ impl Runtime {
     /// Applies the menu's queued key presses and shows the result.
     fn drive_menu(&mut self, now: u64) {
         let Some(mr) = &mut self.menu else { return };
-        let MenuRuntime { handler, menu, queued, prompt, .. } = mr;
+        let MenuRuntime { handler, menu, queued, prompt, repeat, pad, .. } = mr;
         let mut answer: Option<Option<String>> = None;
         if core::mem::take(&mut self.state.borrow_mut().prompt_cancel) && prompt.is_some() {
             menu.close();
@@ -850,6 +906,20 @@ impl Runtime {
             if !menu.is_open() {
                 break;
             }
+        }
+        if !menu.is_open() {
+            repeat.clear();
+            crate::pad_hook::set_suppress(false);
+            if let Some(p) = pad_share::page(now) {
+                pad_share::set_open(p, false);
+            }
+            if pad.fallback_blocked {
+                for c in PAD_BLOCKED {
+                    crate::controls::enable_raw(c);
+                }
+                pad.fallback_blocked = false;
+            }
+            pad.blocking = false;
         }
         if let Some(mut p) = prompt.take() {
             if answer.is_none() && menu.is_open() {
@@ -1016,16 +1086,8 @@ impl KeyRepeat {
 
 static XINPUT_LOGGED: AtomicBool = AtomicBool::new(false);
 
-const PAD_UP: u8 = 1;
-const PAD_DOWN: u8 = 2;
-const PAD_LEFT: u8 = 4;
-const PAD_A: u8 = 8;
-const PAD_B: u8 = 16;
-const PAD_LB: u8 = 32;
-const PAD_RB: u8 = 64;
-const PAD_RIGHT: u8 = 128;
-
 use crate::controls::Control;
+use crate::pad_hook::{PAD_A, PAD_B, PAD_DOWN, PAD_LB, PAD_LEFT, PAD_RB, PAD_RIGHT, PAD_UP};
 
 /// The controller buttons the menu reads, each by any of the controls the game names it with.
 const PAD_CONTROLS: [(u8, [Control; 2]); 8] = [
@@ -1039,95 +1101,25 @@ const PAD_CONTROLS: [(u8, [Control; 2]); 8] = [
     (PAD_RB, [Control::named("INPUT_FRONTEND_RB"), Control::named("INPUT_SCRIPT_RB")]),
 ];
 
-/// Controls suppressed every hook tick while the menu is open and blocking is enabled.
-const MENU_BLOCKED_CONTROLS: &[Control] = &[
-    // Frontend / script navigation & buttons
+/// Fallback control block when high-frequency pad-writer hooks are unavailable: D-pad, A, B, LB/RB,
+/// Phone and Jump only (never movement or camera controls, so closing never leaves movement stuck).
+const PAD_BLOCKED: [Control; 16] = [
     Control::named("INPUT_FRONTEND_UP"),
     Control::named("INPUT_FRONTEND_DOWN"),
     Control::named("INPUT_FRONTEND_LEFT"),
     Control::named("INPUT_FRONTEND_RIGHT"),
     Control::named("INPUT_FRONTEND_ACCEPT"),
     Control::named("INPUT_FRONTEND_CANCEL"),
-    Control::named("INPUT_FRONTEND_X"),
-    Control::named("INPUT_FRONTEND_Y"),
     Control::named("INPUT_FRONTEND_LB"),
     Control::named("INPUT_FRONTEND_RB"),
-    Control::named("INPUT_FRONTEND_LT"),
-    Control::named("INPUT_FRONTEND_RT"),
-    Control::named("INPUT_FRONTEND_PAUSE"),
-    Control::named("INPUT_FRONTEND_PAUSE_ALTERNATE"),
-    Control::named("INPUT_GAME_MENU_UP"),
-    Control::named("INPUT_GAME_MENU_DOWN"),
     Control::named("INPUT_SCRIPT_PAD_UP"),
     Control::named("INPUT_SCRIPT_PAD_DOWN"),
     Control::named("INPUT_SCRIPT_PAD_LEFT"),
     Control::named("INPUT_SCRIPT_PAD_RIGHT"),
     Control::named("INPUT_SCRIPT_RDOWN"),
     Control::named("INPUT_SCRIPT_RRIGHT"),
-    Control::named("INPUT_SCRIPT_LB"),
-    Control::named("INPUT_SCRIPT_RB"),
-    // Movement & camera
-    Control::named("INPUT_MOVE_LR"),
-    Control::named("INPUT_MOVE_UD"),
-    Control::named("INPUT_MOVE_UP_ONLY"),
-    Control::named("INPUT_MOVE_DOWN_ONLY"),
-    Control::named("INPUT_MOVE_LEFT_ONLY"),
-    Control::named("INPUT_MOVE_RIGHT_ONLY"),
-    Control::named("INPUT_LOOK_LR"),
-    Control::named("INPUT_LOOK_UD"),
-    Control::named("INPUT_LOOK_UP_ONLY"),
-    Control::named("INPUT_LOOK_DOWN_ONLY"),
-    Control::named("INPUT_LOOK_LEFT_ONLY"),
-    Control::named("INPUT_LOOK_RIGHT_ONLY"),
-    // On-foot actions & combat
     Control::named("INPUT_PHONE"),
-    Control::named("INPUT_MAP"),
     Control::named("INPUT_JUMP"),
-    Control::named("INPUT_SPRINT"),
-    Control::named("INPUT_DUCK"),
-    Control::named("INPUT_DIVE"),
-    Control::named("INPUT_COVER"),
-    Control::named("INPUT_ENTER"),
-    Control::named("INPUT_CONTEXT"),
-    Control::named("INPUT_PICKUP"),
-    Control::named("INPUT_ATTACK"),
-    Control::named("INPUT_ATTACK2"),
-    Control::named("INPUT_AIM"),
-    Control::named("INPUT_MELEE_ATTACK"),
-    Control::named("INPUT_MELEE_ATTACK_LIGHT"),
-    Control::named("INPUT_MELEE_ATTACK_ALTERNATE"),
-    Control::named("INPUT_MELEE_BLOCK"),
-    Control::named("INPUT_RELOAD"),
-    Control::named("INPUT_OPEN_WHEEL_MENU"),
-    Control::named("INPUT_SELECT_WEAPON"),
-    Control::named("INPUT_SELECT_NEXT_WEAPON"),
-    Control::named("INPUT_SELECT_PREV_WEAPON"),
-    Control::named("INPUT_QUICK_SWAP_WEAPON"),
-    Control::named("INPUT_DETONATE"),
-    Control::named("INPUT_LOOK_BEHIND"),
-    Control::named("INPUT_CHARACTER_WHEEL"),
-    Control::named("INPUT_INTERACT_LOCKON"),
-    Control::named("INPUT_HUD_SPECIAL"),
-    Control::named("INPUT_NEXT_CAMERA"),
-    // Vehicle actions
-    Control::named("INPUT_VEH_ACCELERATE"),
-    Control::named("INPUT_VEH_BRAKE"),
-    Control::named("INPUT_VEH_MOVE_LR"),
-    Control::named("INPUT_VEH_MOVE_UD"),
-    Control::named("INPUT_VEH_MOVE_LEFT_ONLY"),
-    Control::named("INPUT_VEH_MOVE_RIGHT_ONLY"),
-    Control::named("INPUT_VEH_HANDBRAKE"),
-    Control::named("INPUT_VEH_EXIT"),
-    Control::named("INPUT_VEH_AIM"),
-    Control::named("INPUT_VEH_ATTACK"),
-    Control::named("INPUT_VEH_ATTACK2"),
-    Control::named("INPUT_VEH_HORN"),
-    Control::named("INPUT_VEH_HEADLIGHT"),
-    Control::named("INPUT_VEH_DUCK"),
-    Control::named("INPUT_VEH_RADIO_WHEEL"),
-    Control::named("INPUT_VEH_LOOK_BEHIND"),
-    Control::named("INPUT_VEH_PUSHBIKE_SPRINT"),
-    Control::named("INPUT_VEH_PUSHBIKE_FRONT_BRAKE"),
 ];
 
 fn xinput_menu_buttons(now: u64) -> Option<u8> {
@@ -1145,15 +1137,7 @@ fn xinput_menu_buttons(now: u64) -> Option<u8> {
     Some(map.iter().filter(|&&(xi, _)| raw & xi != 0).fold(0, |all, &(_, m)| all | m))
 }
 
-/// The menu buttons held now. A button whose keyboard stand-in key is down is left out: with no
-/// controller connected the keyboard is a pad too, and the menu already reads those keys.
-fn pad_buttons(table: &impl KeyState) -> u8 {
-    let mut held = 0;
-    for (bit, controls) in PAD_CONTROLS {
-        if controls.iter().any(|&c| crate::controls::held_raw(c)) {
-            held |= bit;
-        }
-    }
+fn mask_keyboard_standins(mut held: u8, table: &impl KeyState) -> u8 {
     let typed = [
         (PAD_UP, table.is_down(Key::Up)),
         (PAD_DOWN, table.is_down(Key::Down)),
@@ -1168,6 +1152,18 @@ fn pad_buttons(table: &impl KeyState) -> u8 {
         }
     }
     held
+}
+
+/// The menu buttons held now. A button whose keyboard stand-in key is down is left out: with no
+/// controller connected the keyboard is a pad too, and the menu already reads those keys.
+fn pad_buttons(table: &impl KeyState) -> u8 {
+    let mut held = 0;
+    for (bit, controls) in PAD_CONTROLS {
+        if controls.iter().any(|&c| crate::controls::held_raw(c)) {
+            held |= bit;
+        }
+    }
+    mask_keyboard_standins(held, table)
 }
 
 /// The page VIctory shares for the menu (Z-ROX builds of CGBJ): the host pads' buttons, read
@@ -1238,6 +1234,8 @@ struct PadMenu {
     repeat_at: u64,
     /// Whether the blocking was logged since the menu opened.
     blocking: bool,
+    /// Whether fallback `PAD_BLOCKED` controls were disabled this open session.
+    fallback_blocked: bool,
 }
 
 impl PadMenu {
