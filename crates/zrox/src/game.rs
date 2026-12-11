@@ -85,6 +85,7 @@ struct World {
 struct Teleport {
     ped: usize,
     slot: u32,
+    veh: Option<(usize, u32)>,
     x: f32,
     y: f32,
     /// The height the player waits at.
@@ -281,24 +282,46 @@ impl State {
         });
     }
 
-    /// Puts a teleported player on the ground once its collision has loaded.
+    /// Puts a teleported player (or vehicle) on the ground once its collision has loaded.
     fn finish_teleport(&mut self, now: u64) {
         let Some(t) = &self.teleport else { return };
         if Pool::Peds.slot_of(t.ped) != Some(t.slot) {
             self.teleport = None;
             return;
         }
+        let live_veh = t.veh.filter(|&(vp, vs)| Pool::Vehicles.slot_of(vp) == Some(vs));
         let probe = Vec3::new(t.x, t.y, t.high + 50.0);
         // Ask for the collision under the destination while waiting for it.
         engine::request_collision_at(Vec3::new(t.x, t.y, t.high));
         if let Some(z) = engine::ground_z(probe) {
-            // SAFETY: the slot check above proved the ped is live.
-            unsafe { engine::set_ped_position(t.ped, Vec3::new(t.x, t.y, z + 1.0), true) };
-            crate::log!("teleport: on the ground at ({:.1}, {:.1}, {:.1})", t.x, t.y, z + 1.0);
+            // SAFETY: the slot checks above proved the entities are live.
+            unsafe {
+                if let Some((vp, _)) = live_veh {
+                    let _ = engine::set_entity_position(vp, Vec3::new(t.x, t.y, z + 1.2), true);
+                    let _ = engine::set_velocity(vp, Vec3::new(0.0, 0.0, 0.0));
+                    engine::place_vehicle_on_ground(vp);
+                    crate::log!("teleport: vehicle on the ground at ({:.1}, {:.1}, {:.1})", t.x, t.y, z + 1.2);
+                } else {
+                    engine::set_ped_position(t.ped, Vec3::new(t.x, t.y, z + 1.0), true);
+                    let _ = engine::set_velocity(t.ped, Vec3::new(0.0, 0.0, 0.0));
+                    crate::log!("teleport: on the ground at ({:.1}, {:.1}, {:.1})", t.x, t.y, z + 1.0);
+                }
+            }
             self.teleport = None;
         } else if now.saturating_sub(t.since) > TELEPORT_WAIT_MS {
             crate::log!("teleport: the ground didn't load in time; staying at height {:.1}", t.high);
             self.teleport = None;
+        } else {
+            // Keep the entity hovering with zero velocity while collision streams in.
+            unsafe {
+                if let Some((vp, _)) = live_veh {
+                    let _ = engine::set_entity_position(vp, Vec3::new(t.x, t.y, t.high), true);
+                    let _ = engine::set_velocity(vp, Vec3::new(0.0, 0.0, 0.0));
+                } else {
+                    engine::set_ped_position(t.ped, Vec3::new(t.x, t.y, t.high), true);
+                    let _ = engine::set_velocity(t.ped, Vec3::new(0.0, 0.0, 0.0));
+                }
+            }
         }
     }
 
@@ -390,6 +413,16 @@ impl<'r> Game<'r> {
     /// closes, its timers stop and the game no longer calls it (a new copy can then be loaded).
     pub fn unload_mod(&self) {
         crate::runtime::request_unload();
+    }
+
+    /// Whether game inputs are suppressed while the menu is open.
+    pub fn block_game_input_in_menu(&self) -> bool {
+        crate::runtime::block_game_input()
+    }
+
+    /// Sets whether game inputs are suppressed while the menu is open.
+    pub fn set_block_game_input_in_menu(&self, on: bool) {
+        crate::runtime::set_block_game_input(on);
     }
 
     /// The time this call started, in milliseconds (a monotonic clock; the scheduler's clock).
@@ -827,27 +860,59 @@ impl Player<'_> {
         Ok(unsafe { engine::can_take_weapon(ped, weapon.hash()) })
     }
 
-    /// Teleports the player (on foot) to the map waypoint: high above it at once, then onto the
-    /// ground as soon as the game has loaded it (within a few seconds). [`Error::NotFound`] without a
-    /// waypoint.
+    /// Teleports the player (together with their current vehicle, if in one) to `to`.
+    pub fn teleport_with_vehicle(&self, to: Vec3) -> Result<()> {
+        if !to.is_finite() {
+            return Err(Error::InvalidArgument("position must be finite"));
+        }
+        engine::request_collision_at(to);
+        if let Some(v) = self.vehicle()? {
+            v.set_position(to)?;
+            let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+            Ok(())
+        } else {
+            self.teleport(to)
+        }
+    }
+
+    /// Teleports the player (together with their current vehicle, if in one) to the map waypoint:
+    /// high above it at once, then onto the ground as soon as the game has loaded it (within a few
+    /// seconds). [`Error::NotFound`] without a waypoint.
     pub fn teleport_to_waypoint(&self) -> Result<()> {
         let ped = self.live()?;
         let (x, y) = engine::waypoint().ok_or(Error::NotFound)?;
-        if self.vehicle()?.is_some() {
-            return Err(Error::Refused("get out of the vehicle first"));
-        }
+        let veh = self.vehicle()?;
         let high = engine::terrain_height(x, y).map_or(1000.0, |h| h + 10.0);
-        // SAFETY: `live` checked the ped.
-        unsafe { engine::set_ped_position(ped, Vec3::new(x, y, high), true) };
+        engine::request_collision_at(Vec3::new(x, y, high));
+        let veh_ref = if let Some(v) = veh {
+            let vp = v.live()?;
+            // SAFETY: `live` checked the vehicle.
+            unsafe {
+                let _ = engine::set_entity_position(vp, Vec3::new(x, y, high), true);
+                let _ = engine::set_velocity(vp, Vec3::new(0.0, 0.0, 0.0));
+            }
+            Some((vp, v.slot))
+        } else {
+            // SAFETY: `live` checked the ped.
+            unsafe {
+                engine::set_ped_position(ped, Vec3::new(x, y, high), true);
+                let _ = engine::set_velocity(ped, Vec3::new(0.0, 0.0, 0.0));
+            }
+            None
+        };
         self.state.borrow_mut().teleport = Some(Teleport {
             ped,
             slot: self.slot,
+            veh: veh_ref,
             x,
             y,
             high,
             since: self.now,
         });
-        crate::log!("teleport: to the waypoint at ({x:.1}, {y:.1}), waiting at height {high:.1}");
+        crate::log!(
+            "teleport: to the waypoint at ({x:.1}, {y:.1}){}, waiting at height {high:.1}",
+            if veh_ref.is_some() { " (with vehicle)" } else { "" }
+        );
         Ok(())
     }
 

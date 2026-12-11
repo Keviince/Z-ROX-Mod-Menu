@@ -17,5 +17,7 @@ node_modules/
 /.gitlab-ci.yml
 # Downloaded Noto Sans SC static fonts (fetched automatically by sync_cn_font.py).
 crates/zrox/menu/NotoSansSC-*.ttf
+__pycache__/
+*.pyc
 # Patch for another project's checkout.
 /cgbj-controller-hold.patch

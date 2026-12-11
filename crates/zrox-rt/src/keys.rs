@@ -49,6 +49,7 @@ macro_rules! keys {
 keys! {
     Backspace = 0x08, "Backspace";
     Tab = 0x09, "Tab";
+    Clear = 0x0C, "Clear";
     Enter = 0x0D, "Enter" | "Return";
     /// Either Shift key (a modifier).
     Shift = 0x10, "Shift";
@@ -329,6 +330,30 @@ pub fn read_game_keyboard() -> KeyTable {
     }
 }
 
+/// Reads the live host keyboard state via Win32 `GetAsyncKeyState` when available and focused.
+/// Returns `None` if host Win32 APIs cannot be resolved (caller should fall back to
+/// [`read_game_keyboard`]), or an all-up table while another window is in the foreground.
+pub fn read_host_keyboard() -> Option<KeyTable> {
+    if !crate::win32::is_available() {
+        return None;
+    }
+    let mut table = [0u8; 256];
+    if crate::win32::focused_window().is_some() {
+        for &k in Key::ALL {
+            let vk = k.vk() as usize;
+            if crate::win32::async_key_down(vk as i32) {
+                table[vk] = zrox_layout::game::KEY_DOWN;
+            }
+        }
+        for vk in 0xA0usize..=0xA5usize {
+            if crate::win32::async_key_down(vk as i32) {
+                table[vk] = zrox_layout::game::KEY_DOWN;
+            }
+        }
+    }
+    Some(KeyTable(table))
+}
+
 /// Press detection for every key (what a menu needs while it is open): [`KeyPresses::poll`] returns
 /// the keys that went down since the previous poll, ignoring releases shorter than
 /// [`RELEASE_DEBOUNCE_MS`], like [`Hotkeys::poll_at`].
@@ -352,7 +377,12 @@ impl KeyPresses {
     }
 
     pub fn poll(&mut self, ks: &dyn KeyState, now_ms: u64) -> Vec<Key> {
-        self.released.retain(|&(_, at)| now_ms.saturating_sub(at) < RELEASE_DEBOUNCE_MS);
+        self.poll_with_debounce(ks, now_ms, RELEASE_DEBOUNCE_MS)
+    }
+
+    /// Like [`KeyPresses::poll`], with a custom release debounce window (`debounce_ms`).
+    pub fn poll_with_debounce(&mut self, ks: &dyn KeyState, now_ms: u64, debounce_ms: u64) -> Vec<Key> {
+        self.released.retain(|&(_, at)| now_ms.saturating_sub(at) < debounce_ms);
         let mut pressed = Vec::new();
         let mut held = Vec::new();
         for &k in Key::ALL {

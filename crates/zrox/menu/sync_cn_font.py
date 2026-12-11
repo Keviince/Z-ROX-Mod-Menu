@@ -49,20 +49,53 @@ def base_codepoints() -> set[int]:
             0x201D,  # ”
             0x2026,  # …
             0x203A,  # ›
+            0x3000,  # Ideographic space
             0x3001,  # 、
             0x3002,  # 。
             0x300A,  # 《
             0x300B,  # 》
+            0x300C,  # 「
+            0x300D,  # 」
+            0x300E,  # 『
+            0x300F,  # 』
+            0x3010,  # 【
+            0x3011,  # 】
             0xFF01,  # ！
             0xFF08,  # （
             0xFF09,  # ）
             0xFF0C,  # ，
+            0xFF0D,  # －
+            0xFF0E,  # ．
             0xFF1A,  # ：
             0xFF1B,  # ；
             0xFF1F,  # ？
+            0xFF5E,  # ～
         ]
     )
     return cps
+
+
+def gb2312_codepoints() -> set[int]:
+    """Return all 6,763 Simplified Chinese characters from GB2312 Level 1 and Level 2."""
+    cps: set[int] = set()
+    for b1 in range(0xB0, 0xF8):
+        for b2 in range(0xA1, 0xFF):
+            try:
+                ch = bytes((b1, b2)).decode("gb2312")
+                cps.add(ord(ch))
+            except UnicodeDecodeError:
+                pass
+    return cps
+
+
+def extra_game_codepoints() -> set[int]:
+    """Common modern/transliterated CJK characters outside GB2312 seen in GTA/game names."""
+    extra = (
+        "啰炫飙靓飒钛铠枭隼鲲冥曜昊晟煜煊烨焱淼鑫"
+        "咔哒嗒嘀哐咣嘭嗡嗖咻哔哩喵"
+        "娅娜莉莎琳琪瑶瑜瑾璇璐璟曦岚汐沫"
+    )
+    return {ord(ch) for ch in extra}
 
 
 def extract_string_literals_non_ascii(text: str) -> set[int]:
@@ -137,6 +170,8 @@ def extract_string_literals_non_ascii(text: str) -> set[int]:
 
 def collect_codepoints(files: list[Path]) -> tuple[set[int], set[int]]:
     all_cps = base_codepoints()
+    all_cps.update(gb2312_codepoints())
+    all_cps.update(extra_game_codepoints())
     non_ascii: set[int] = set()
     for path in files:
         content = path.read_text(encoding="utf-8")

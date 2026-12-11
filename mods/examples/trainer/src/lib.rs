@@ -127,6 +127,8 @@ fn register(m: &mut Mod) {
         Ok(())
     });
     m.on_start(|g| {
+        let block = !matches!(g.store().get("block_game_input").as_deref(), Some("0" | "false" | "off"));
+        g.set_block_game_input_in_menu(block);
         let _ = learn_outfits(g);
         g.every(5000, |g| {
             let _ = learn_outfits(g);
@@ -283,7 +285,8 @@ const MAIN_MONEY: usize = 6;
 /// The cheat-table pages (`cheats.rs`) take the main rows 7..14.
 const MAIN_CHEATS: usize = 8;
 const MAIN_CHEATS_END: usize = 14;
-const MAIN_UNLOAD: usize = 14;
+const MAIN_BLOCK_INPUT: usize = 14;
+const MAIN_UNLOAD: usize = 15;
 const MONEY: u32 = 12;
 /// Money rows 0..AMOUNTS.len(): give these amounts; then the auto-cash toggle.
 const CASH_AMOUNTS: [(&str, u32); 5] = [
@@ -818,7 +821,9 @@ impl TrainerMenu {
     /// The world page, showing what is on now.
     fn world_page(&self, g: &Game<'_>) -> Page {
         let (h, m) = g.clock();
-        let mut rows = alloc::vec![Row::action("传送至地图标记点").description("将角色直接传送至地图上设置的路径标记点。")];
+        let mut rows = alloc::vec![
+            Row::action("传送至地图标记点").description("将角色（或连同当前载具一起）传送至地图路径标记点。")
+        ];
         for (name, hour) in TIMES {
             rows.push(Row::action(name).detail(alloc::format!("{hour}:00")));
         }
@@ -859,7 +864,9 @@ fn criminal_label(status: CriminalStatus) -> &'static str {
 }
 
 impl MenuHandler for TrainerMenu {
-    fn open(&mut self, _g: &Game<'_>) -> Result<Page> {
+    fn open(&mut self, g: &Game<'_>) -> Result<Page> {
+        let block = !matches!(g.store().get("block_game_input").as_deref(), Some("0" | "false" | "off"));
+        g.set_block_game_input_in_menu(block);
         Ok(Page::new(
             MAIN,
             "Z-ROX",
@@ -874,10 +881,12 @@ impl MenuHandler for TrainerMenu {
             ]
             .into_iter()
             .chain(cheats::Cheats::main_rows())
-            .chain(core::iter::once(
+            .chain([
+                Row::toggle("菜单屏蔽游戏操作", block)
+                    .description("开启后，操作修改器期间不会触发游戏内的移动、攻击、相机或车辆动作。"),
                 Row::action("卸载 Z-ROX")
                     .description("关闭所有修改并停止修改器，之后可重新运行 Z-ROX.exe 加载新版本。"),
-            ))
+            ])
             .collect(),
         ))
     }
@@ -940,6 +949,11 @@ impl MenuHandler for TrainerMenu {
                     }));
                 }
                 say(g, &alloc::format!("自动刷钱: {}", on_off(on)));
+            }
+            Event::Toggled { page: MAIN, row: MAIN_BLOCK_INPUT, on } => {
+                g.set_block_game_input_in_menu(on);
+                let _ = g.store().set("block_game_input", if on { "1" } else { "0" });
+                say(g, &alloc::format!("菜单屏蔽游戏操作: {}", on_off(on)));
             }
             Event::Selected { page: MAIN, row: MAIN_UNLOAD } => {
                 say(g, "Z-ROX 已卸载");

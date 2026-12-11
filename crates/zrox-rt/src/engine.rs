@@ -676,6 +676,14 @@ pub unsafe fn flip_upright(veh: usize) -> bool {
     true
 }
 
+/// Settles `veh` onto its wheels on the ground at its current coordinates.
+///
+/// # Safety
+/// `veh` must be a live `CVehicle`.
+pub unsafe fn place_vehicle_on_ground(veh: usize) {
+    game_fn!(g::VEHICLE_PLACE_ON_GROUND, fn(usize))(veh);
+}
+
 /// Sets the vehicle moving at `speed` m/s along its forward direction.
 ///
 /// # Safety

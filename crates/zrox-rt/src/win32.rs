@@ -26,7 +26,7 @@ pub const PAGE_READWRITE: u32 = 0x04;
 pub const PAGE_EXECUTE_READ: u32 = 0x20;
 pub const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 
-/// Resolved host Win32 function pointers.
+    /// Resolved host Win32 function pointers.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub struct Win32Api {
     pub virtual_alloc: unsafe extern "system" fn(*const c_void, usize, u32, u32) -> *mut c_void,
@@ -36,6 +36,7 @@ pub struct Win32Api {
     pub get_current_process: unsafe extern "system" fn() -> Handle,
     pub get_current_process_id: unsafe extern "system" fn() -> u32,
     pub get_environment_variable_w: unsafe extern "system" fn(*const u16, *mut u16, u32) -> u32,
+    pub load_library_w: unsafe extern "system" fn(*const u16) -> *const u8,
     pub get_async_key_state: unsafe extern "system" fn(i32) -> i16,
     pub get_foreground_window: unsafe extern "system" fn() -> Hwnd,
     pub get_window_thread_process_id: unsafe extern "system" fn(Hwnd, *mut u32) -> u32,
@@ -50,7 +51,7 @@ mod imp {
     use alloc::vec::Vec;
     use core::cell::UnsafeCell;
     use core::mem::MaybeUninit;
-    use core::sync::atomic::{AtomicU8, Ordering};
+    use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
     struct ApiCell(UnsafeCell<MaybeUninit<Win32Api>>);
     unsafe impl Sync for ApiCell {}
@@ -309,6 +310,8 @@ mod imp {
         let get_current_process_id = resolve_kernel(kernelbase, kernel32, "GetCurrentProcessId")?;
         let get_environment_variable_w =
             resolve_kernel(kernelbase, kernel32, "GetEnvironmentVariableW")?;
+        let load_library_w =
+            resolve_kernel(kernel32, kernelbase, "LoadLibraryW")?;
 
         let get_async_key_state = find_export(user32, "GetAsyncKeyState")?;
         let get_foreground_window = find_export(user32, "GetForegroundWindow")?;
@@ -325,6 +328,7 @@ mod imp {
             get_current_process: core::mem::transmute(get_current_process),
             get_current_process_id: core::mem::transmute(get_current_process_id),
             get_environment_variable_w: core::mem::transmute(get_environment_variable_w),
+            load_library_w: core::mem::transmute(load_library_w),
             get_async_key_state: core::mem::transmute(get_async_key_state),
             get_foreground_window: core::mem::transmute(get_foreground_window),
             get_window_thread_process_id: core::mem::transmute(get_window_thread_process_id),
@@ -414,6 +418,127 @@ mod imp {
         (api.call_window_proc_w)(prev, hwnd, msg, wparam, lparam)
     }
 
+    /// Returns whether host Win32 API resolution succeeded.
+    pub fn is_available() -> bool {
+        api().is_some()
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct XInputGamepad {
+        buttons: u16,
+        left_trigger: u8,
+        right_trigger: u8,
+        thumb_lx: i16,
+        thumb_ly: i16,
+        thumb_rx: i16,
+        thumb_ry: i16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct XInputState {
+        packet_number: u32,
+        gamepad: XInputGamepad,
+    }
+
+    type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
+
+    struct XInputCell(UnsafeCell<Option<XInputGetStateFn>>);
+    unsafe impl Sync for XInputCell {}
+
+    // 0 = uninit, 1 = initializing, 2 = ready, 3 = failed
+    static XINPUT_STATE: AtomicU8 = AtomicU8::new(0);
+    static XINPUT_FN: XInputCell = XInputCell(UnsafeCell::new(None));
+    static ACTIVE_SLOTS: AtomicU8 = AtomicU8::new(0);
+    static LAST_SCAN_MS: AtomicU64 = AtomicU64::new(0);
+
+    unsafe fn resolve_xinput() -> Option<XInputGetStateFn> {
+        let api = api()?;
+        for dll in ["xinput1_4.dll", "xinput9_1_0.dll", "xinput1_3.dll"] {
+            let mut base = find_module(dll);
+            if base.is_none() {
+                let mut wide: Vec<u16> = dll.encode_utf16().collect();
+                wide.push(0);
+                let loaded = (api.load_library_w)(wide.as_ptr());
+                if !loaded.is_null() {
+                    base = Some(loaded);
+                }
+            }
+            if let Some(mod_base) = base {
+                if let Some(proc_ptr) = find_export(mod_base, "XInputGetState") {
+                    return Some(core::mem::transmute(proc_ptr));
+                }
+            }
+        }
+        None
+    }
+
+    fn xinput_fn() -> Option<XInputGetStateFn> {
+        loop {
+            match XINPUT_STATE.load(Ordering::Acquire) {
+                2 => return unsafe { *XINPUT_FN.0.get() },
+                3 => return None,
+                0 => {
+                    if XINPUT_STATE
+                        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        match unsafe { resolve_xinput() } {
+                            Some(f) => {
+                                unsafe { *XINPUT_FN.0.get() = Some(f) };
+                                XINPUT_STATE.store(2, Ordering::Release);
+                                return Some(f);
+                            }
+                            None => {
+                                XINPUT_STATE.store(3, Ordering::Release);
+                                return None;
+                            }
+                        }
+                    }
+                }
+                _ => core::hint::spin_loop(),
+            }
+        }
+    }
+
+    /// Polls connected Windows XInput gamepads and returns the combined `XINPUT_GAMEPAD::wButtons`
+    /// bitmask, or `None` when XInput is unavailable or no XInput controller is connected.
+    pub fn xinput_buttons(now_ms: u64) -> Option<u16> {
+        let get_state = xinput_fn()?;
+        if focused_window().is_none() {
+            return (ACTIVE_SLOTS.load(Ordering::Relaxed) != 0).then_some(0);
+        }
+        let prev_slots = ACTIVE_SLOTS.load(Ordering::Relaxed);
+        let last_scan = LAST_SCAN_MS.load(Ordering::Relaxed);
+        let scan_all = prev_slots == 0 || last_scan == 0 || now_ms.saturating_sub(last_scan) >= 1000;
+        if scan_all {
+            LAST_SCAN_MS.store(now_ms, Ordering::Relaxed);
+        }
+        let mut connected = 0u8;
+        let mut buttons = 0u16;
+        for slot in 0..4u32 {
+            let bit = 1u8 << slot;
+            if !scan_all && (prev_slots & bit) == 0 {
+                continue;
+            }
+            let mut state = XInputState::default();
+            // SAFETY: valid XInputGetState pointer and writable out struct.
+            if unsafe { get_state(slot, &mut state) } == 0 {
+                connected |= bit;
+                buttons |= state.gamepad.buttons;
+            }
+        }
+        if scan_all {
+            ACTIVE_SLOTS.store(connected, Ordering::Relaxed);
+        } else {
+            let still_active = prev_slots & connected;
+            ACTIVE_SLOTS.store(still_active, Ordering::Relaxed);
+            connected = still_active;
+        }
+        (connected != 0).then_some(buttons)
+    }
+
     /// Returns `GetCurrentProcessId()`.
     pub fn current_process_id() -> u32 {
         let Some(api) = api() else {
@@ -472,11 +597,20 @@ mod imp {
     pub fn current_process_id() -> u32 {
         0
     }
+
+    pub fn is_available() -> bool {
+        false
+    }
+
+    pub fn xinput_buttons(_now_ms: u64) -> Option<u16> {
+        None
+    }
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub use imp::api;
 pub use imp::{
     async_key_down, call_window_proc, current_process_id, env_var, find_export, find_module,
-    focused_window, get_window_long_ptr, resolve_proc, set_window_long_ptr,
+    focused_window, get_window_long_ptr, is_available, resolve_proc, set_window_long_ptr,
+    xinput_buttons,
 };

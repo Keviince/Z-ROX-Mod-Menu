@@ -46,10 +46,10 @@ impl Input {
         Some(match key {
             Key::Up | Key::Numpad8 => Input::Up,
             Key::Down | Key::Numpad2 => Input::Down,
-            Key::PageUp => Input::PageUp,
-            Key::PageDown => Input::PageDown,
-            Key::Enter | Key::Numpad5 => Input::Select,
-            Key::Escape | Key::Numpad0 => Input::Back,
+            Key::PageUp | Key::Numpad9 => Input::PageUp,
+            Key::PageDown | Key::Numpad3 => Input::PageDown,
+            Key::Enter | Key::Numpad5 | Key::Clear | Key::Right | Key::Numpad6 => Input::Select,
+            Key::Escape | Key::Numpad0 | Key::Insert | Key::Left | Key::Numpad4 => Input::Back,
             Key::Backspace => Input::Erase,
             Key::Space => Input::Char(' '),
             Key::Minus if shift => Input::Char('_'),
@@ -332,6 +332,14 @@ mod tests {
     fn keys_map_to_inputs() {
         assert_eq!(Input::from_key(Key::Down, false), Some(Input::Down));
         assert_eq!(Input::from_key(Key::Numpad5, false), Some(Input::Select));
+        assert_eq!(Input::from_key(Key::Numpad6, false), Some(Input::Select));
+        assert_eq!(Input::from_key(Key::Right, false), Some(Input::Select));
+        assert_eq!(Input::from_key(Key::Clear, false), Some(Input::Select));
+        assert_eq!(Input::from_key(Key::Numpad4, false), Some(Input::Back));
+        assert_eq!(Input::from_key(Key::Left, false), Some(Input::Back));
+        assert_eq!(Input::from_key(Key::Insert, false), Some(Input::Back));
+        assert_eq!(Input::from_key(Key::Numpad9, false), Some(Input::PageUp));
+        assert_eq!(Input::from_key(Key::Numpad3, false), Some(Input::PageDown));
         assert_eq!(Input::from_key(Key::B, false), Some(Input::Char('b')));
         assert_eq!(Input::from_key(Key::B, true), Some(Input::Char('B')));
         assert_eq!(Input::from_key(Key::D9, false), Some(Input::Char('9')));

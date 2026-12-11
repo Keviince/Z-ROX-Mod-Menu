@@ -16,7 +16,7 @@ use core::cell::{RefCell, UnsafeCell};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use zrox_rt::config::{Config, Settings};
-use zrox_rt::keys::{self, Hotkeys, Key, KeyPresses, KeyState};
+use zrox_rt::keys::{self, Hotkeys, Key, KeyPresses, KeyState, KeyTable};
 use zrox_rt::ui;
 use zrox_rt::layout::Link;
 use zrox_rt::{link, log, sys};
@@ -112,6 +112,15 @@ impl ThreadGate {
             }
         }
         (Admit::Run(run), dropped)
+    }
+
+    /// Hands home-thread ownership immediately when urgent menu input/render work is waiting,
+    /// avoiding a multi-hundred-ms stall when the game runs the hook on another worker thread.
+    pub(crate) fn promote_if_urgent(&mut self, thread: u32, now: u64) {
+        if thread != self.home {
+            self.home = thread;
+            self.home_seen = now;
+        }
     }
 }
 
@@ -267,6 +276,21 @@ pub fn queue_action(name: &[u8]) -> i32 {
 
 /// Set by [`request_unload`]: [`dispatch`] stops the mod once the current hook call is done.
 static UNLOAD_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether game controls are disabled while the menu is open (toggled from the menu).
+static BLOCK_GAME_INPUT: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn block_game_input() -> bool {
+    BLOCK_GAME_INPUT.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_block_game_input(on: bool) {
+    BLOCK_GAME_INPUT.store(on, Ordering::Relaxed);
+}
+
+fn read_keyboard_table() -> KeyTable {
+    keys::read_host_keyboard().unwrap_or_else(keys::read_game_keyboard)
+}
 
 /// Stops the mod ([`unload`]) right after the hook call in progress: for a mod that unloads itself
 /// from its own menu or an action (it runs inside the hook, so it can't wait for itself).
@@ -509,7 +533,7 @@ impl Runtime {
         }
         // Reading the key table is safe on any thread; edges are tracked here, so it doesn't matter
         // how often the handler runs per keyboard update.
-        let table = keys::read_game_keyboard();
+        let table = read_keyboard_table();
         let mut fired = self.hotkeys.poll_at(&table, now);
         if NAMED_ANY.swap(false, Ordering::Acquire) {
             for name in core::mem::take(&mut *NAMED.lock()) {
@@ -522,30 +546,38 @@ impl Runtime {
         }
         if let Some(mr) = &mut self.menu {
             // The controller: RB + D-pad left opens and closes the menu; while it is open the
-            // D-pad, A, B, LB and RB drive it and are kept from the game (read first, then blocked).
+            // D-pad, A, B, LB and RB drive it. Game controls are blocked when enabled.
             let open = mr.menu.is_open();
+            let block = block_game_input();
             let page = pad_share::page(now);
-            let held = match page {
-                Some(p) => pad_share::menu_buttons(p),
-                None => pad_buttons(&table),
+            let xinput = xinput_menu_buttons(now);
+            let held = match (page, xinput) {
+                (Some(p), xi) => pad_share::menu_buttons(p) | xi.unwrap_or(0),
+                (None, Some(xi)) => xi,
+                (None, None) => pad_buttons(&table),
             };
             if let Some(p) = page {
-                pad_share::set_open(p, open);
+                pad_share::set_open(p, open && block);
+            }
+            if xinput.is_some() && !XINPUT_LOGGED.swap(true, Ordering::Relaxed) {
+                crate::log!("pad: reading XInput directly for controller menu navigation");
             }
             if held != 0 && held != mr.pad.prev {
                 crate::log!("pad: menu buttons held {held:#04x} (menu {})", if open { "open" } else { "closed" });
             }
             let (toggle, pad_keys) = mr.pad.poll(held, now, open);
             if open {
-                if page.is_none() {
-                    for c in PAD_BLOCKED {
+                if block {
+                    for &c in MENU_BLOCKED_CONTROLS {
                         crate::controls::disable_with_related_raw(c);
                     }
-                }
-                if !mr.pad.blocking {
-                    mr.pad.blocking = true;
-                    let how = if page.is_some() { "the host holds them back" } else { "game controls disabled" };
-                    crate::log!("pad: the D-pad, A, B, LB and RB drive the menu ({how})");
+                    if !mr.pad.blocking {
+                        mr.pad.blocking = true;
+                        let how = if page.is_some() { "host + engine controls disabled" } else { "game controls disabled" };
+                        crate::log!("pad: game input blocked while menu open ({how})");
+                    }
+                } else {
+                    mr.pad.blocking = false;
                 }
                 mr.queued.extend(pad_keys.into_iter().map(|k| (k, false)));
             } else {
@@ -561,11 +593,28 @@ impl Runtime {
                 // The menu takes the keyboard: collect its presses (on any thread), and let only the
                 // menu's own key through as a hotkey.
                 let shift = table.is_down(Key::Shift);
-                mr.queued.extend(mr.presses.poll(&table, now).into_iter().map(|k| (k, shift)));
+                let pressed = mr.presses.poll_with_debounce(&table, now, MENU_DEBOUNCE_MS);
+                let can_erase = mr
+                    .menu
+                    .page()
+                    .and_then(|p| p.search.as_ref())
+                    .is_some_and(|s| !s.is_empty());
+                let repeated = mr.repeat.poll(&table, &pressed, can_erase, now);
+                mr.queued.extend(pressed.into_iter().map(|k| (k, shift)));
+                if let Some(k) = repeated {
+                    mr.queued.push((k, false));
+                }
                 fired.retain(|&i| i == mr.index);
             }
         }
         let thread = sys::thread_id();
+        let urgent_menu = fired.iter().any(|&i| Some(i) == self.menu.as_ref().map(|mr| mr.index))
+            || self.menu.as_ref().is_some_and(|mr| {
+                !mr.queued.is_empty() || (!mr.failed && mr.menu.view() != mr.shown)
+            });
+        if urgent_menu {
+            self.gate.promote_if_urgent(thread, now);
+        }
         let moves = self.gate.moves;
         let (admit, dropped) = self.gate.admit(thread, now, fired);
         if self.gate.moves != moves && self.gate.moves <= HOME_MOVES_LOGGED {
@@ -726,6 +775,10 @@ impl Runtime {
         let Some(mr) = &mut self.menu else { return };
         if mr.menu.is_open() {
             mr.menu.close();
+            mr.repeat.clear();
+            if let Some(p) = pad_share::page(now) {
+                pad_share::set_open(p, false);
+            }
             return;
         }
         let game = Game::new(&self.state, now);
@@ -738,7 +791,8 @@ impl Runtime {
         match mr.handler.open(&game) {
             Ok(page) => {
                 mr.menu.open(page);
-                mr.presses.sync(&keys::read_game_keyboard());
+                mr.presses.sync(&read_keyboard_table());
+                mr.repeat.clear();
                 mr.queued.clear();
             }
             Err(e) => crate::log!("menu: can't open: {e}"),
@@ -760,7 +814,8 @@ impl Runtime {
         }
         let (p, page) = crate::prompt::Prompt::open(req);
         mr.menu.open(page);
-        mr.presses.sync(&keys::read_game_keyboard());
+        mr.presses.sync(&read_keyboard_table());
+        mr.repeat.clear();
         mr.queued.clear();
         mr.prompt = Some(p);
         self.state.borrow_mut().prompt_open = true;
@@ -895,6 +950,7 @@ struct MenuRuntime {
     handler: Box<dyn MenuHandler>,
     menu: Menu,
     presses: KeyPresses,
+    repeat: KeyRepeat,
     /// Presses seen while open, `(key, shift held)`, applied on the home thread.
     queued: Vec<(Key, bool)>,
     movie: Option<ui::Movie>,
@@ -908,6 +964,58 @@ struct MenuRuntime {
     pad: PadMenu,
 }
 
+const MENU_DEBOUNCE_MS: u64 = 15;
+const REPEAT_DELAY_MS: u64 = 280;
+const REPEAT_INTERVAL_MS: u64 = 65;
+
+fn is_repeatable_key(k: Key) -> bool {
+    matches!(
+        k,
+        Key::Up
+            | Key::Down
+            | Key::Numpad8
+            | Key::Numpad2
+            | Key::PageUp
+            | Key::PageDown
+            | Key::Numpad9
+            | Key::Numpad3
+            | Key::Backspace
+    )
+}
+
+#[derive(Default)]
+struct KeyRepeat {
+    key: Option<Key>,
+    next_at: u64,
+}
+
+impl KeyRepeat {
+    fn clear(&mut self) {
+        self.key = None;
+        self.next_at = 0;
+    }
+
+    fn poll(&mut self, ks: &impl KeyState, pressed: &[Key], allow_erase: bool, now: u64) -> Option<Key> {
+        if let Some(&k) = pressed.iter().rev().find(|&&k| is_repeatable_key(k) && (k != Key::Backspace || allow_erase)) {
+            self.key = Some(k);
+            self.next_at = now + REPEAT_DELAY_MS;
+            return None;
+        }
+        let k = self.key?;
+        if (k == Key::Backspace && !allow_erase) || !ks.is_down(k) {
+            self.key = None;
+            return None;
+        }
+        if now >= self.next_at {
+            self.next_at = now + REPEAT_INTERVAL_MS;
+            return Some(k);
+        }
+        None
+    }
+}
+
+static XINPUT_LOGGED: AtomicBool = AtomicBool::new(false);
+
 const PAD_UP: u8 = 1;
 const PAD_DOWN: u8 = 2;
 const PAD_LEFT: u8 = 4;
@@ -915,40 +1023,127 @@ const PAD_A: u8 = 8;
 const PAD_B: u8 = 16;
 const PAD_LB: u8 = 32;
 const PAD_RB: u8 = 64;
+const PAD_RIGHT: u8 = 128;
 
 use crate::controls::Control;
 
 /// The controller buttons the menu reads, each by any of the controls the game names it with.
-const PAD_CONTROLS: [(u8, [Control; 2]); 7] = [
+const PAD_CONTROLS: [(u8, [Control; 2]); 8] = [
     (PAD_UP, [Control::named("INPUT_FRONTEND_UP"), Control::named("INPUT_SCRIPT_PAD_UP")]),
     (PAD_DOWN, [Control::named("INPUT_FRONTEND_DOWN"), Control::named("INPUT_SCRIPT_PAD_DOWN")]),
     (PAD_LEFT, [Control::named("INPUT_FRONTEND_LEFT"), Control::named("INPUT_SCRIPT_PAD_LEFT")]),
+    (PAD_RIGHT, [Control::named("INPUT_FRONTEND_RIGHT"), Control::named("INPUT_SCRIPT_PAD_RIGHT")]),
     (PAD_A, [Control::named("INPUT_FRONTEND_ACCEPT"), Control::named("INPUT_SCRIPT_RDOWN")]),
     (PAD_B, [Control::named("INPUT_FRONTEND_CANCEL"), Control::named("INPUT_SCRIPT_RRIGHT")]),
     (PAD_LB, [Control::named("INPUT_FRONTEND_LB"), Control::named("INPUT_SCRIPT_LB")]),
     (PAD_RB, [Control::named("INPUT_FRONTEND_RB"), Control::named("INPUT_SCRIPT_RB")]),
 ];
 
-/// Kept from the game while the menu is open (with every action on the same inputs): the D-pad,
-/// A, B and the shoulder buttons. Sticks and triggers stay with the game.
-const PAD_BLOCKED: [Control; 16] = [
+/// Controls suppressed every hook tick while the menu is open and blocking is enabled.
+const MENU_BLOCKED_CONTROLS: &[Control] = &[
+    // Frontend / script navigation & buttons
     Control::named("INPUT_FRONTEND_UP"),
     Control::named("INPUT_FRONTEND_DOWN"),
     Control::named("INPUT_FRONTEND_LEFT"),
     Control::named("INPUT_FRONTEND_RIGHT"),
     Control::named("INPUT_FRONTEND_ACCEPT"),
     Control::named("INPUT_FRONTEND_CANCEL"),
+    Control::named("INPUT_FRONTEND_X"),
+    Control::named("INPUT_FRONTEND_Y"),
     Control::named("INPUT_FRONTEND_LB"),
     Control::named("INPUT_FRONTEND_RB"),
+    Control::named("INPUT_FRONTEND_LT"),
+    Control::named("INPUT_FRONTEND_RT"),
+    Control::named("INPUT_FRONTEND_PAUSE"),
+    Control::named("INPUT_FRONTEND_PAUSE_ALTERNATE"),
+    Control::named("INPUT_GAME_MENU_UP"),
+    Control::named("INPUT_GAME_MENU_DOWN"),
     Control::named("INPUT_SCRIPT_PAD_UP"),
     Control::named("INPUT_SCRIPT_PAD_DOWN"),
     Control::named("INPUT_SCRIPT_PAD_LEFT"),
     Control::named("INPUT_SCRIPT_PAD_RIGHT"),
     Control::named("INPUT_SCRIPT_RDOWN"),
     Control::named("INPUT_SCRIPT_RRIGHT"),
+    Control::named("INPUT_SCRIPT_LB"),
+    Control::named("INPUT_SCRIPT_RB"),
+    // Movement & camera
+    Control::named("INPUT_MOVE_LR"),
+    Control::named("INPUT_MOVE_UD"),
+    Control::named("INPUT_MOVE_UP_ONLY"),
+    Control::named("INPUT_MOVE_DOWN_ONLY"),
+    Control::named("INPUT_MOVE_LEFT_ONLY"),
+    Control::named("INPUT_MOVE_RIGHT_ONLY"),
+    Control::named("INPUT_LOOK_LR"),
+    Control::named("INPUT_LOOK_UD"),
+    Control::named("INPUT_LOOK_UP_ONLY"),
+    Control::named("INPUT_LOOK_DOWN_ONLY"),
+    Control::named("INPUT_LOOK_LEFT_ONLY"),
+    Control::named("INPUT_LOOK_RIGHT_ONLY"),
+    // On-foot actions & combat
     Control::named("INPUT_PHONE"),
+    Control::named("INPUT_MAP"),
     Control::named("INPUT_JUMP"),
+    Control::named("INPUT_SPRINT"),
+    Control::named("INPUT_DUCK"),
+    Control::named("INPUT_DIVE"),
+    Control::named("INPUT_COVER"),
+    Control::named("INPUT_ENTER"),
+    Control::named("INPUT_CONTEXT"),
+    Control::named("INPUT_PICKUP"),
+    Control::named("INPUT_ATTACK"),
+    Control::named("INPUT_ATTACK2"),
+    Control::named("INPUT_AIM"),
+    Control::named("INPUT_MELEE_ATTACK"),
+    Control::named("INPUT_MELEE_ATTACK_LIGHT"),
+    Control::named("INPUT_MELEE_ATTACK_ALTERNATE"),
+    Control::named("INPUT_MELEE_BLOCK"),
+    Control::named("INPUT_RELOAD"),
+    Control::named("INPUT_OPEN_WHEEL_MENU"),
+    Control::named("INPUT_SELECT_WEAPON"),
+    Control::named("INPUT_SELECT_NEXT_WEAPON"),
+    Control::named("INPUT_SELECT_PREV_WEAPON"),
+    Control::named("INPUT_QUICK_SWAP_WEAPON"),
+    Control::named("INPUT_DETONATE"),
+    Control::named("INPUT_LOOK_BEHIND"),
+    Control::named("INPUT_CHARACTER_WHEEL"),
+    Control::named("INPUT_INTERACT_LOCKON"),
+    Control::named("INPUT_HUD_SPECIAL"),
+    Control::named("INPUT_NEXT_CAMERA"),
+    // Vehicle actions
+    Control::named("INPUT_VEH_ACCELERATE"),
+    Control::named("INPUT_VEH_BRAKE"),
+    Control::named("INPUT_VEH_MOVE_LR"),
+    Control::named("INPUT_VEH_MOVE_UD"),
+    Control::named("INPUT_VEH_MOVE_LEFT_ONLY"),
+    Control::named("INPUT_VEH_MOVE_RIGHT_ONLY"),
+    Control::named("INPUT_VEH_HANDBRAKE"),
+    Control::named("INPUT_VEH_EXIT"),
+    Control::named("INPUT_VEH_AIM"),
+    Control::named("INPUT_VEH_ATTACK"),
+    Control::named("INPUT_VEH_ATTACK2"),
+    Control::named("INPUT_VEH_HORN"),
+    Control::named("INPUT_VEH_HEADLIGHT"),
+    Control::named("INPUT_VEH_DUCK"),
+    Control::named("INPUT_VEH_RADIO_WHEEL"),
+    Control::named("INPUT_VEH_LOOK_BEHIND"),
+    Control::named("INPUT_VEH_PUSHBIKE_SPRINT"),
+    Control::named("INPUT_VEH_PUSHBIKE_FRONT_BRAKE"),
 ];
+
+fn xinput_menu_buttons(now: u64) -> Option<u8> {
+    let raw = zrox_rt::win32::xinput_buttons(now)?;
+    let map = [
+        (0x0001u16, PAD_UP),
+        (0x0002u16, PAD_DOWN),
+        (0x0004u16, PAD_LEFT),
+        (0x0008u16, PAD_RIGHT),
+        (0x0100u16, PAD_LB),
+        (0x0200u16, PAD_RB),
+        (0x1000u16, PAD_A),
+        (0x2000u16, PAD_B),
+    ];
+    Some(map.iter().filter(|&&(xi, _)| raw & xi != 0).fold(0, |all, &(_, m)| all | m))
+}
 
 /// The menu buttons held now. A button whose keyboard stand-in key is down is left out: with no
 /// controller connected the keyboard is a pad too, and the menu already reads those keys.
@@ -963,6 +1158,7 @@ fn pad_buttons(table: &impl KeyState) -> u8 {
         (PAD_UP, table.is_down(Key::Up)),
         (PAD_DOWN, table.is_down(Key::Down)),
         (PAD_LEFT, table.is_down(Key::Left)),
+        (PAD_RIGHT, table.is_down(Key::Right)),
         (PAD_A, table.is_down(Key::Enter)),
         (PAD_B, table.is_down(Key::Backspace) || table.is_down(Key::Escape)),
     ];
@@ -1018,6 +1214,7 @@ mod pad_share {
             (0x40, super::PAD_UP),
             (0x80, super::PAD_DOWN),
             (0x100, super::PAD_LEFT),
+            (0x200, super::PAD_RIGHT),
             (0x4, super::PAD_A),
             (0x8, super::PAD_B),
             (0x400, super::PAD_LB),
@@ -1044,34 +1241,49 @@ struct PadMenu {
 
 impl PadMenu {
     /// Whether RB + D-pad left was just pressed (open or close), and the menu keys the buttons
-    /// mean while the menu is open (holding up or down repeats).
+    /// mean while the menu is open (holding up/down/LB/RB repeats).
     fn poll(&mut self, held: u8, now: u64, open: bool) -> (bool, Vec<Key>) {
         let down = held & !self.prev;
         self.prev = held;
-        let toggle = held & PAD_RB != 0 && down & PAD_LEFT != 0;
+        let toggle = (held & (PAD_RB | PAD_LEFT)) == (PAD_RB | PAD_LEFT) && (down & (PAD_RB | PAD_LEFT)) != 0;
         let mut keys = Vec::new();
         if !open || toggle {
             return (toggle, keys);
         }
-        let vertical = PAD_UP | PAD_DOWN;
-        if down & vertical != 0 {
-            keys.push(if down & PAD_UP != 0 { Key::Up } else { Key::Down });
-            self.repeat_at = now + 400;
-        } else if held & vertical != 0 && now >= self.repeat_at {
-            keys.push(if held & PAD_UP != 0 { Key::Up } else { Key::Down });
-            self.repeat_at = now + 120;
+        let repeatable = PAD_UP | PAD_DOWN | PAD_LB | PAD_RB;
+        let active_repeat = repeatable & if held & PAD_LEFT != 0 { !PAD_RB } else { u8::MAX };
+        if down & active_repeat != 0 {
+            if down & PAD_UP != 0 {
+                keys.push(Key::Up);
+            } else if down & PAD_DOWN != 0 {
+                keys.push(Key::Down);
+            }
+            if down & PAD_LB != 0 {
+                keys.push(Key::PageUp);
+            }
+            if down & PAD_RB != 0 && held & PAD_LEFT == 0 {
+                keys.push(Key::PageDown);
+            }
+            self.repeat_at = now + REPEAT_DELAY_MS;
+        } else if held & active_repeat != 0 && now >= self.repeat_at {
+            if held & PAD_UP != 0 {
+                keys.push(Key::Up);
+            } else if held & PAD_DOWN != 0 {
+                keys.push(Key::Down);
+            }
+            if held & PAD_LB != 0 {
+                keys.push(Key::PageUp);
+            }
+            if held & PAD_RB != 0 && held & PAD_LEFT == 0 {
+                keys.push(Key::PageDown);
+            }
+            self.repeat_at = now + REPEAT_INTERVAL_MS;
         }
-        if down & PAD_A != 0 {
+        if down & (PAD_A | PAD_RIGHT) != 0 {
             keys.push(Key::Enter);
         }
-        if down & PAD_B != 0 {
+        if down & PAD_B != 0 || (down & PAD_LEFT != 0 && held & PAD_RB == 0) {
             keys.push(Key::Escape);
-        }
-        if down & PAD_LB != 0 {
-            keys.push(Key::PageUp);
-        }
-        if down & PAD_RB != 0 && held & PAD_LEFT == 0 {
-            keys.push(Key::PageDown);
         }
         (toggle, keys)
     }
@@ -1096,6 +1308,7 @@ impl MenuRuntime {
             handler,
             menu: Menu::new(),
             presses: KeyPresses::new(),
+            repeat: KeyRepeat::default(),
             queued: Vec::new(),
             movie: None,
             prompt: None,
@@ -1255,5 +1468,57 @@ mod tests {
             .filter(|&t| g.admit(t, 0, vec![]).0 == Admit::Defer { new_thread: true })
             .count();
         assert_eq!(new, FOREIGN_THREADS_LOGGED);
+    }
+
+    #[test]
+    fn urgent_menu_promotes_calling_thread_immediately() {
+        let mut g = ThreadGate::new(1);
+        assert_eq!(g.admit(1, 100, vec![]).0, Admit::Run(vec![]));
+        g.promote_if_urgent(3, 116);
+        assert_eq!(g.admit(3, 116, vec![2]).0, Admit::Run(vec![2]));
+        assert_eq!(g.moves, 0);
+    }
+
+    #[test]
+    fn pad_menu_toggle_dpad_and_repeats() {
+        let mut pad = PadMenu::default();
+        assert_eq!(pad.poll(PAD_LEFT, 10, false), (false, vec![]));
+        assert_eq!(pad.poll(PAD_LEFT | PAD_RB, 20, false), (true, vec![]));
+        assert_eq!(pad.poll(PAD_RB, 30, true), (false, vec![]), "releasing left doesn't re-toggle");
+        assert_eq!(pad.poll(0, 40, true), (false, vec![]));
+
+        assert_eq!(pad.poll(PAD_DOWN, 100, true), (false, vec![Key::Down]));
+        assert_eq!(pad.poll(PAD_DOWN, 100 + REPEAT_DELAY_MS - 1, true), (false, vec![]));
+        assert_eq!(pad.poll(PAD_DOWN, 100 + REPEAT_DELAY_MS, true), (false, vec![Key::Down]));
+        assert_eq!(
+            pad.poll(PAD_DOWN, 100 + REPEAT_DELAY_MS + REPEAT_INTERVAL_MS, true),
+            (false, vec![Key::Down])
+        );
+        assert_eq!(pad.poll(PAD_RIGHT, 600, true), (false, vec![Key::Enter]));
+        assert_eq!(pad.poll(PAD_LEFT, 620, true), (false, vec![Key::Escape]));
+        assert_eq!(pad.poll(PAD_LEFT | PAD_RB, 640, true), (true, vec![]));
+    }
+
+    #[test]
+    fn key_repeat_repeats_navigation_and_nonempty_erase_only() {
+        #[derive(Default)]
+        struct Fake(Vec<Key>);
+        impl KeyState for Fake {
+            fn is_down(&self, key: Key) -> bool {
+                self.0.contains(&key)
+            }
+        }
+        let mut rep = KeyRepeat::default();
+        let ks = Fake(vec![Key::Down]);
+        assert_eq!(rep.poll(&ks, &[Key::Down], false, 100), None);
+        assert_eq!(rep.poll(&ks, &[], false, 100 + REPEAT_DELAY_MS - 1), None);
+        assert_eq!(rep.poll(&ks, &[], false, 100 + REPEAT_DELAY_MS), Some(Key::Down));
+        assert_eq!(
+            rep.poll(&ks, &[], false, 100 + REPEAT_DELAY_MS + REPEAT_INTERVAL_MS),
+            Some(Key::Down)
+        );
+        let erase_ks = Fake(vec![Key::Backspace]);
+        assert_eq!(rep.poll(&erase_ks, &[Key::Backspace], true, 500), None);
+        assert_eq!(rep.poll(&erase_ks, &[], false, 500 + REPEAT_DELAY_MS), None, "stops when search is empty");
     }
 }

@@ -142,6 +142,7 @@ const PRESET_PAGE: u32 = 33;
 
 #[derive(Clone, Copy)]
 enum Act {
+    Waypoint,
     DropAggro,
     Resurrect,
     Clean,
@@ -201,14 +202,15 @@ const WORLD2_ITEMS: &[Item] = &[
     Item::Action(Act::RevealMap, "显示全地图", "清除整个地图的战争迷雾（需等待几秒）。"),
 ];
 const TELEPORT_ITEMS: &[Item] = &[
-    Item::Action(Act::Forward(5.0), "向前传送 5 米", ""),
-    Item::Action(Act::Forward(10.0), "向前传送 10 米", ""),
-    Item::Action(Act::Forward(25.0), "向前传送 25 米", ""),
-    Item::Action(Act::Forward(50.0), "向前传送 50 米", ""),
+    Item::Action(Act::Waypoint, "传送至地图标记点", "将角色（或连同当前载具一起）传送至地图路径标记点。"),
+    Item::Action(Act::Forward(5.0), "向前传送 5 米", "步行时向前传送角色；驾驶时连车带人一起向前传送。"),
+    Item::Action(Act::Forward(10.0), "向前传送 10 米", "步行时向前传送角色；驾驶时连车带人一起向前传送。"),
+    Item::Action(Act::Forward(25.0), "向前传送 25 米", "步行时向前传送角色；驾驶时连车带人一起向前传送。"),
+    Item::Action(Act::Forward(50.0), "向前传送 50 米", "步行时向前传送角色；驾驶时连车带人一起向前传送。"),
     Item::Action(Act::SavePosition, "保存当前位置", ""),
-    Item::Action(Act::GoSaved, "传送至已保存位置", ""),
+    Item::Action(Act::GoSaved, "传送至已保存位置", "步行或驾驶载具时均可连同载具一起传送。"),
     Item::Action(Act::ShowCoords, "显示当前坐标", "在屏幕显示当前所在三维坐标。"),
-    Item::Sub(PRESET_PAGE, "预设传送地点", "安全屋、市区街区与著名地标。"),
+    Item::Sub(PRESET_PAGE, "预设传送地点", "安全屋、市区街区与著名地标（支持连车一起传送）。"),
 ];
 
 const WANTED_LEVELS: [&str; 7] = ["0 星 (清除通缉)", "1 星", "2 星", "3 星", "4 星", "5 星", "6 星"];
@@ -859,7 +861,7 @@ impl Cheats {
             }
             PRESET_PAGE => {
                 if let Some(&(name, [x, y, z])) = PRESETS.get(row) {
-                    g.player()?.teleport(Vec3::new(x, y, z))?;
+                    g.player()?.teleport_with_vehicle(Vec3::new(x, y, z))?;
                     say(g, &alloc::format!("已传送至: {name}"));
                 }
             }
@@ -871,6 +873,10 @@ impl Cheats {
 
     fn act(&mut self, g: &Game<'_>, act: Act) -> Result<()> {
         match act {
+            Act::Waypoint => {
+                g.player()?.teleport_to_waypoint()?;
+                say(g, "已传送至地图标记点");
+            }
             Act::DropAggro => {
                 drop_aggro(g)?;
                 say(g, "已清除仇恨与通缉");
@@ -893,16 +899,26 @@ impl Cheats {
             }
             Act::Forward(m) => {
                 let me = g.player()?;
-                me.teleport(me.ahead(m)?)?;
+                if let Some(v) = me.vehicle()? {
+                    let basis = v.basis()?;
+                    let to = v.position()? + basis[1] * m + Vec3::new(0.0, 0.0, 0.25);
+                    me.teleport_with_vehicle(to)?;
+                } else {
+                    me.teleport(me.ahead(m)?)?;
+                }
             }
             Act::SavePosition => {
-                let p = g.player()?.position()?;
+                let me = g.player()?;
+                let p = match me.vehicle()? {
+                    Some(v) => v.position()?,
+                    None => me.position()?,
+                };
                 self.saved = Some(p);
                 say(g, &alloc::format!("已保存坐标: {:.1} {:.1} {:.1}", p.x, p.y, p.z));
             }
             Act::GoSaved => match self.saved {
                 Some(p) => {
-                    g.player()?.teleport(p)?;
+                    g.player()?.teleport_with_vehicle(p)?;
                     say(g, "已传送至已保存位置");
                 }
                 None => say(g, "尚未保存任何位置"),
