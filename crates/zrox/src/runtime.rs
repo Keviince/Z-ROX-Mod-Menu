@@ -561,12 +561,14 @@ impl Runtime {
             // The controller: RB + D-pad left opens and closes the menu; while it is open the
             // D-pad, A, B, LB and RB drive it. Game inputs are suppressed cleanly at the pad
             // writer boundary when enabled (falling back to PAD_BLOCKED if hooks aren't active).
+            crate::pad_hook::tick_install(now);
             let open = mr.menu.is_open();
             let block = block_game_input();
             let suppress = open && block;
             let page = pad_share::page(now);
             let xinput = xinput_menu_buttons(now);
-            let hooked_pad = crate::pad_hook::is_installed()
+            let has_blocker = crate::pad_hook::has_pad_blocker();
+            let hooked_pad = has_blocker
                 .then(|| mask_keyboard_standins(crate::pad_hook::menu_buttons(), &table));
             let held = match (page, xinput, hooked_pad) {
                 (None, None, None) => pad_buttons(&table),
@@ -574,7 +576,7 @@ impl Runtime {
                     | xinput.unwrap_or(0)
                     | hooked_pad.unwrap_or(0),
             };
-            crate::pad_hook::set_suppress(suppress);
+            crate::pad_hook::refresh_suppress(suppress, now);
             if let Some(p) = page {
                 pad_share::set_open(p, suppress);
             }
@@ -587,9 +589,9 @@ impl Runtime {
             let (toggle, pad_keys) = mr.pad.poll(held, now, open);
             if open {
                 if block {
-                    if !crate::pad_hook::is_installed() {
+                    if !has_blocker {
                         for c in PAD_BLOCKED {
-                            crate::controls::disable_with_related_raw(c);
+                            crate::controls::disable_raw(c);
                         }
                         mr.pad.fallback_blocked = true;
                     } else if mr.pad.fallback_blocked {
@@ -600,11 +602,11 @@ impl Runtime {
                     }
                     if !mr.pad.blocking {
                         mr.pad.blocking = true;
-                        let how = if crate::pad_hook::is_installed() {
+                        let how = if has_blocker {
                             if page.is_some() {
-                                "host + 60-120Hz pad-writer suppression"
+                                "host + GameInput + pad-writer + keyboard suppression"
                             } else {
-                                "60-120Hz pad-writer suppression"
+                                "GameInput + pad-writer + keyboard suppression"
                             }
                         } else if page.is_some() {
                             "the host holds them back"
@@ -851,6 +853,12 @@ impl Runtime {
                 mr.presses.sync(&read_keyboard_table());
                 mr.repeat.clear();
                 mr.queued.clear();
+                if block_game_input() {
+                    crate::pad_hook::refresh_suppress(true, now);
+                    if let Some(p) = pad_share::page(now) {
+                        pad_share::set_open(p, true);
+                    }
+                }
             }
             Err(e) => crate::log!("menu: can't open: {e}"),
         }
@@ -1102,9 +1110,9 @@ const PAD_CONTROLS: [(u8, [Control; 2]); 8] = [
     (PAD_RB, [Control::named("INPUT_FRONTEND_RB"), Control::named("INPUT_SCRIPT_RB")]),
 ];
 
-/// Fallback control block when high-frequency pad-writer hooks are unavailable: D-pad, A, B, LB/RB,
-/// Phone and Jump only (never movement or camera controls, so closing never leaves movement stuck).
-const PAD_BLOCKED: [Control; 16] = [
+/// Fallback control block when hardware/GameInput hooks are unavailable: D-pad, A, B, LB/RB,
+/// Phone, HUD, and Jump only (called with `also_related = false`, never disabling movement).
+const PAD_BLOCKED: [Control; 18] = [
     Control::named("INPUT_FRONTEND_UP"),
     Control::named("INPUT_FRONTEND_DOWN"),
     Control::named("INPUT_FRONTEND_LEFT"),
@@ -1120,6 +1128,8 @@ const PAD_BLOCKED: [Control; 16] = [
     Control::named("INPUT_SCRIPT_RDOWN"),
     Control::named("INPUT_SCRIPT_RRIGHT"),
     Control::named("INPUT_PHONE"),
+    Control::named("INPUT_HUD_SPECIAL"),
+    Control::named("INPUT_MULTIPLAYER_INFO"),
     Control::named("INPUT_JUMP"),
 ];
 

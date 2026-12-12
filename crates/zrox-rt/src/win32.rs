@@ -59,6 +59,7 @@ pub struct Win32Api {
     pub flush_instruction_cache: unsafe extern "system" fn(Handle, *const c_void, usize) -> i32,
     pub get_current_process: unsafe extern "system" fn() -> Handle,
     pub get_current_process_id: unsafe extern "system" fn() -> u32,
+    pub get_tick_count64: unsafe extern "system" fn() -> u64,
     pub get_environment_variable_w: unsafe extern "system" fn(*const u16, *mut u16, u32) -> u32,
     pub load_library_w: unsafe extern "system" fn(*const u16) -> *const u8,
     pub get_async_key_state: unsafe extern "system" fn(i32) -> i16,
@@ -141,6 +142,48 @@ mod imp {
             }
         }
         true
+    }
+
+    /// Enumerates loaded modules in `PEB.Ldr.InMemoryOrderModuleList`, invoking
+    /// `f(dll_base, full_name_utf16, base_name_utf16)` for each entry.
+    ///
+    /// # Safety
+    /// Must only be called in a Windows x64 process.
+    pub unsafe fn for_each_module(mut f: impl FnMut(*const u8, &[u16], &[u16])) {
+        let peb = peb_ptr();
+        if peb.is_null() {
+            return;
+        }
+        let ldr = *(peb.add(0x18) as *const *const u8);
+        if ldr.is_null() {
+            return;
+        }
+        let head = ldr.add(0x20);
+        let mut cur = *(head as *const *const u8);
+        for _ in 0..4096 {
+            if cur.is_null() || cur == head {
+                break;
+            }
+            let dll_base = *(cur.add(0x20) as *const *const u8);
+            if !dll_base.is_null() {
+                let full_len = *(cur.add(0x38) as *const u16) as usize;
+                let full_buf = *(cur.add(0x40) as *const *const u16);
+                let full = if !full_buf.is_null() && full_len >= 2 {
+                    core::slice::from_raw_parts(full_buf, full_len / 2)
+                } else {
+                    &[]
+                };
+                let base_len = *(cur.add(0x48) as *const u16) as usize;
+                let base_buf = *(cur.add(0x50) as *const *const u16);
+                let base = if !base_buf.is_null() && base_len >= 2 {
+                    core::slice::from_raw_parts(base_buf, base_len / 2)
+                } else {
+                    &[]
+                };
+                f(dll_base, full, base);
+            }
+            cur = *(cur as *const *const u8);
+        }
     }
 
     /// Finds a loaded module's base address by `BaseDllName` (case-insensitive) via `PEB.Ldr`.
@@ -333,6 +376,7 @@ mod imp {
             resolve_kernel(kernelbase, kernel32, "FlushInstructionCache")?;
         let get_current_process = resolve_kernel(kernelbase, kernel32, "GetCurrentProcess")?;
         let get_current_process_id = resolve_kernel(kernelbase, kernel32, "GetCurrentProcessId")?;
+        let get_tick_count64 = resolve_kernel(kernelbase, kernel32, "GetTickCount64")?;
         let get_environment_variable_w =
             resolve_kernel(kernelbase, kernel32, "GetEnvironmentVariableW")?;
         let load_library_w =
@@ -353,6 +397,7 @@ mod imp {
             flush_instruction_cache: core::mem::transmute(flush_instruction_cache),
             get_current_process: core::mem::transmute(get_current_process),
             get_current_process_id: core::mem::transmute(get_current_process_id),
+            get_tick_count64: core::mem::transmute(get_tick_count64),
             get_environment_variable_w: core::mem::transmute(get_environment_variable_w),
             load_library_w: core::mem::transmute(load_library_w),
             get_async_key_state: core::mem::transmute(get_async_key_state),
@@ -632,6 +677,29 @@ mod imp {
         query_range_mask(addr, len, READ_MASK)
     }
 
+    /// Returns `GetTickCount64()`.
+    pub fn tick_count64() -> u64 {
+        let Some(api) = api() else {
+            return 0;
+        };
+        // SAFETY: plain monotonic millisecond counter query.
+        unsafe { (api.get_tick_count64)() }
+    }
+
+    /// Calls `VirtualProtect` on `[addr, addr + len)` and returns the previous protection flags.
+    ///
+    /// # Safety
+    /// `[addr, addr + len)` must point to committed memory.
+    pub unsafe fn virtual_protect_ptr(addr: usize, len: usize, new_protect: u32) -> Option<u32> {
+        let api = api()?;
+        let mut old = 0u32;
+        if (api.virtual_protect)(addr as *const c_void, len, new_protect, &mut old) != 0 {
+            Some(old)
+        } else {
+            None
+        }
+    }
+
     /// Returns whether `[addr, addr + len)` is committed writable memory.
     pub fn is_writable(addr: usize, len: usize) -> bool {
         const WRITE_MASK: u32 = PAGE_READWRITE
@@ -707,12 +775,22 @@ mod imp {
     pub fn is_writable(_addr: usize, _len: usize) -> bool {
         false
     }
+
+    pub fn tick_count64() -> u64 {
+        0
+    }
+
+    pub unsafe fn virtual_protect_ptr(_addr: usize, _len: usize, _new_protect: u32) -> Option<u32> {
+        None
+    }
+
+    pub unsafe fn for_each_module(_f: impl FnMut(*const u8, &[u16], &[u16])) {}
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub use imp::api;
 pub use imp::{
     async_key_down, call_window_proc, current_process_id, env_var, find_export, find_module,
-    focused_window, get_window_long_ptr, is_available, is_readable, is_writable, resolve_proc,
-    set_window_long_ptr, xinput_buttons,
+    focused_window, for_each_module, get_window_long_ptr, is_available, is_readable, is_writable,
+    resolve_proc, set_window_long_ptr, tick_count64, virtual_protect_ptr, xinput_buttons,
 };

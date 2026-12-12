@@ -128,6 +128,15 @@ pub fn disable_with_related(_: &Game<'_>, control: Control) {
     disable_with_related_raw(control);
 }
 
+/// Thread-safe internal helper: disables a single control action (`also_related = false`)
+/// so shared bindings (such as `INPUT_MOVE_*`) are never collateral-disabled.
+pub(crate) fn disable_raw(control: Control) {
+    let mut a = Args::new();
+    a.i32(PAD).u32(control.0).bool(false);
+    // SAFETY: (i32 pad, u32 control, bool); verified lock-protected in the game.
+    unsafe { raw::call(&cmd::DISABLE_CONTROL_ACTION, &a, 0) };
+}
+
 /// Thread-safe internal helper: `DISABLE_CONTROL_ACTION` takes its own engine locks (`0x144BC94F0`
 /// / `0x14198C8A0`), so the runtime can call it on every hook tick (~30 Hz) across worker threads
 /// to keep menu-conflicting controls (Up/phone, Esc/map) continuously blocked without gaps.
