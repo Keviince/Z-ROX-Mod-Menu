@@ -250,6 +250,26 @@ mod imp {
         hud(b.total, b.cash, b.stash, b.bank);
     }
 
+    unsafe fn refresh_bank_hud(base: usize) -> i64 {
+        let cash = balance_fn(base, WALLET_LOCAL_CASH)();
+        let bank = balance_fn(base, WALLET_LOCAL_BANK)();
+        let stash = balance_fn(base, WALLET_LOCAL_STASH)();
+        let total = balance_fn(base, WALLET_LOCAL_TOTAL)();
+        post_wallet_hud(
+            base,
+            Balances {
+                cash,
+                bank,
+                stash,
+                total,
+            },
+        );
+        crate::log!(
+            "wallet: bank HUD update posted (cash={cash}, bank={bank}, stash={stash}, total={total})"
+        );
+        bank
+    }
+
     struct CollectedStacks {
         addrs: Vec<usize>,
         qtys: Vec<i64>,
@@ -347,7 +367,7 @@ mod imp {
         let next = plan_bank_stacks(&collected.qtys, before, target, false)
             .ok_or(Error::Failed("failed to plan bank balance update"))?;
         write_stacks(&collected.addrs, &collected.qtys, &next)?;
-        let after = balance_fn(base, WALLET_LOCAL_BANK)();
+        let after = refresh_bank_hud(base);
         Ok((before, after))
     }
 
@@ -367,7 +387,7 @@ mod imp {
             ));
         }
         write_stacks(&collected.addrs, &collected.qtys, &next)?;
-        let after = balance_fn(base, WALLET_LOCAL_BANK)();
+        let after = refresh_bank_hud(base);
         Ok((before, after))
     }
 
@@ -379,7 +399,7 @@ mod imp {
         let next = plan_bank_stacks(&collected.qtys, before, clamped, true)
             .ok_or(Error::Failed("failed to plan bank balance update"))?;
         write_stacks(&collected.addrs, &collected.qtys, &next)?;
-        let after = balance_fn(base, WALLET_LOCAL_BANK)();
+        let after = refresh_bank_hud(base);
         Ok((before, after))
     }
 
