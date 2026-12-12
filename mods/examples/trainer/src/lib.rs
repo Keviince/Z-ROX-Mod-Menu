@@ -92,7 +92,8 @@ fn register(m: &mut Mod) {
     m.action("spawn_vehicle", Key::F5, move |g| {
         let me = g.player()?;
         if me.vehicle()?.is_some() {
-            return Err(Error::Refused("already in a vehicle"));
+            say(g, "请先下车再刷出新载具");
+            return Ok(());
         }
         let model = match &configured {
             Some(Choice::Hash(m)) => *m,
@@ -260,14 +261,28 @@ fn inspect(g: &Game<'_>) -> Result<()> {
 fn spawn(g: &Game<'_>, model: Model) -> Result<()> {
     let me = g.player()?;
     if me.vehicle()?.is_some() {
-        return Err(Error::Refused("already in a vehicle"));
+        say(g, "请先下车再刷出新载具");
+        return Ok(());
     }
     let car = g.spawn_vehicle(model, me.ahead(SPAWN_DISTANCE_M)?, me.heading()?)?;
-    me.enter(&car)?;
-    g.after(UNSTUCK_AFTER_SPAWN_MS, cheats::unstuck_after_spawn);
+    match me.enter(&car) {
+        Ok(()) => {
+            g.after(UNSTUCK_AFTER_SPAWN_MS, cheats::unstuck_after_spawn);
+            say(g, "已刷出载具");
+        }
+        Err(err) => {
+            zrox::log!("spawn: auto-seat failed ({err}); releasing player so movement stays free");
+            let _ = cheats::unstuck_after_failed_seat(g);
+            g.after(UNSTUCK_AFTER_FAILED_SEAT_MS, cheats::unstuck_after_failed_seat);
+            g.after(UNSTUCK_AFTER_SPAWN_MS, cheats::unstuck_after_spawn);
+            say(g, "载具已刷出在前方（该车型无法自动上车）");
+        }
+    }
     Ok(())
 }
 
+/// Follow-up release after a failed auto-seat, in case `PED_INTO_VEHICLE` stalls tasks on a later tick.
+const UNSTUCK_AFTER_FAILED_SEAT_MS: u64 = 250;
 /// How long after a vehicle spawn the player is released (time to be seated first).
 const UNSTUCK_AFTER_SPAWN_MS: u64 = 1000;
 

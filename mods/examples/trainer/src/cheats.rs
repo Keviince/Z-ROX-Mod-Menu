@@ -587,6 +587,24 @@ pub fn unstuck_after_spawn(g: &Game<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Frees the player after `PED_INTO_VEHICLE` refused to seat them (for example a trailer,
+/// train car, or other vehicle without a usable driver seat). Even when seating fails,
+/// `PED_INTO_VEHICLE` can stall the ped's tasks or leave them colliding with the spawned
+/// vehicle, so we clear tasks, restore ragdoll/velocity, and nudge the ped slightly upward
+/// when still on foot while keeping the spawned vehicle intact.
+pub fn unstuck_after_failed_seat(g: &Game<'_>) -> Result<()> {
+    let me = g.player()?;
+    ped_only(g, n::CLEAR_TASKS_NOW);
+    let _ = me.set_can_ragdoll(true);
+    let _ = me.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+    if me.vehicle().ok().flatten().is_none() {
+        if let Ok(pos) = me.position() {
+            let _ = me.teleport(Vec3::new(pos.x, pos.y, pos.z + 0.5));
+        }
+    }
+    Ok(())
+}
+
 fn unstuck(g: &Game<'_>) -> Result<()> {
     if g.player_model_changed() {
         let _ = g.restore_player_model();
