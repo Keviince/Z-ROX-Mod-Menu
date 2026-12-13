@@ -31,6 +31,24 @@ const NEGATIVE_BYTES: [u8; 22] = [
     0x89, 0xC0, 0xC5, 0xC0, 0x57, 0xFF,
 ];
 
+/// Extracts the target of an existing 14-byte `jmp qword ptr [rip+0]` (`FF 25 00 00 00 00 <u64>`)
+/// relay occupying the first 15 bytes of `0x008DC650` when the trailing 10 bytes still match
+/// `ENTRY_BYTES[15..25]`.
+pub(crate) fn existing_relay_target(entry: &[u8]) -> Option<usize> {
+    if entry.len() < ENTRY_BYTES.len() {
+        return None;
+    }
+    if entry[..6] != [0xFF, 0x25, 0x00, 0x00, 0x00, 0x00] {
+        return None;
+    }
+    if entry[PROLOGUE_LEN..ENTRY_BYTES.len()] != ENTRY_BYTES[PROLOGUE_LEN..] {
+        return None;
+    }
+    let bytes: [u8; 8] = entry[6..14].try_into().ok()?;
+    let addr = u64::from_le_bytes(bytes) as usize;
+    (addr >= 0x10000).then_some(addr)
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod imp {
     use super::*;
@@ -42,7 +60,43 @@ mod imp {
     static ORIG_APPLY_DELTA: AtomicUsize = AtomicUsize::new(0);
     static ENABLED: AtomicBool = AtomicBool::new(false);
     static ACTIVE_CALLS: AtomicU32 = AtomicU32::new(0);
-    static HANDLE: sys::Mutex<Option<DetourHandle>> = sys::Mutex::new(None);
+
+    enum HookKind {
+        Detour(DetourHandle),
+        ChainedRelay { ptr_addr: usize, prev_target: usize },
+    }
+
+    static HOOK: sys::Mutex<Option<HookKind>> = sys::Mutex::new(None);
+
+    unsafe fn patch_relay_target(ptr_addr: usize, target: usize) -> bool {
+        let Some(api) = win32::api() else {
+            return false;
+        };
+        let mut old = 0u32;
+        if (api.virtual_protect)(
+            ptr_addr as *const c_void,
+            core::mem::size_of::<u64>(),
+            win32::PAGE_EXECUTE_READWRITE,
+            &mut old,
+        ) == 0
+        {
+            return false;
+        }
+        core::ptr::write_unaligned(ptr_addr as *mut u64, target as u64);
+        let mut unused = 0u32;
+        (api.virtual_protect)(
+            ptr_addr as *const c_void,
+            core::mem::size_of::<u64>(),
+            old,
+            &mut unused,
+        );
+        (api.flush_instruction_cache)(
+            (api.get_current_process)(),
+            ptr_addr as *const c_void,
+            core::mem::size_of::<u64>(),
+        );
+        true
+    }
 
     #[inline]
     unsafe fn is_focus_meter(meter: usize) -> bool {
@@ -107,7 +161,37 @@ mod imp {
             let n = core::slice::from_raw_parts(neg_addr as *const u8, NEGATIVE_BYTES.len());
             (e == ENTRY_BYTES, n == NEGATIVE_BYTES, e)
         };
-        if !entry_match || !neg_match {
+        if !neg_match {
+            crate::log!(
+                "focus_hook: signature mismatch (entry={entry_match}, neg={neg_match}) on image {base:#x}; entry={entry_actual:02x?}"
+            );
+            return Err(Error::Unsupported("focus meter signature mismatch"));
+        }
+
+        if !entry_match {
+            if let Some(prev_target) = existing_relay_target(entry_actual) {
+                if win32::is_readable(prev_target, 1)
+                    && prev_target != hooked_apply_delta as usize
+                {
+                    GAME_BASE.store(base, Ordering::Release);
+                    ORIG_APPLY_DELTA.store(prev_target, Ordering::Release);
+                    // SAFETY: `entry_addr + 6` is the verified 8-byte target slot of `ff 25 00 00 00 00`.
+                    if unsafe { patch_relay_target(entry_addr + 6, hooked_apply_delta as usize) } {
+                        *HOOK.lock() = Some(HookKind::ChainedRelay {
+                            ptr_addr: entry_addr + 6,
+                            prev_target,
+                        });
+                        ENABLED.store(true, Ordering::Release);
+                        crate::log!(
+                            "focus_hook: chained onto existing relay at {:#x} (prev={prev_target:#x})",
+                            APPLY_DELTA_RVA
+                        );
+                        return Ok(());
+                    }
+                    ORIG_APPLY_DELTA.store(0, Ordering::Release);
+                    return Err(Error::Unsupported("failed to chain focus meter relay"));
+                }
+            }
             crate::log!(
                 "focus_hook: signature mismatch (entry={entry_match}, neg={neg_match}) on image {base:#x}; entry={entry_actual:02x?}"
             );
@@ -129,7 +213,7 @@ mod imp {
         };
         match res {
             Ok(Some(handle)) => {
-                *HANDLE.lock() = Some(handle);
+                *HOOK.lock() = Some(HookKind::Detour(handle));
                 ENABLED.store(true, Ordering::Release);
                 crate::log!("focus_hook: installed at {:#x}", APPLY_DELTA_RVA);
                 Ok(())
@@ -151,9 +235,22 @@ mod imp {
 
     pub fn uninstall() {
         ENABLED.store(false, Ordering::Release);
-        if let Some(mut handle) = HANDLE.lock().take() {
-            // SAFETY: target code page remains mapped until process exit.
-            unsafe { handle.restore() };
+        if let Some(hook) = HOOK.lock().take() {
+            match hook {
+                HookKind::Detour(mut handle) => {
+                    // SAFETY: target code page remains mapped until process exit.
+                    unsafe { handle.restore() };
+                }
+                HookKind::ChainedRelay {
+                    ptr_addr,
+                    prev_target,
+                } => {
+                    // SAFETY: target code page remains mapped until process exit.
+                    unsafe {
+                        let _ = patch_relay_target(ptr_addr, prev_target);
+                    }
+                }
+            }
         }
         for _ in 0..10_000 {
             if ACTIVE_CALLS.load(Ordering::Acquire) == 0 {
@@ -191,5 +288,19 @@ mod tests {
         assert_eq!(ENTRY_BYTES.len(), 25);
         assert_eq!(PROLOGUE_LEN, 15);
         assert_eq!(NEGATIVE_BYTES.len(), 22);
+    }
+
+    #[test]
+    fn extracts_existing_14_byte_relay_target() {
+        let vodka_relayed: [u8; 25] = [
+            0xff, 0x25, 0x00, 0x00, 0x00, 0x00, 0x8a, 0x95, 0x31, 0x48, 0xfc, 0x7f, 0x00, 0x00,
+            0x90, 0xc5, 0xf8, 0x29, 0x74, 0x24, 0x20, 0xc5, 0xf8, 0x57, 0xc0,
+        ];
+        assert_eq!(existing_relay_target(&vodka_relayed), Some(0x7ffc_4831_958a));
+        assert_eq!(existing_relay_target(&ENTRY_BYTES), None);
+
+        let mut bad_tail = vodka_relayed;
+        bad_tail[24] ^= 0x01;
+        assert_eq!(existing_relay_target(&bad_tail), None);
     }
 }

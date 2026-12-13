@@ -62,7 +62,6 @@ pub(crate) struct State {
     pub(crate) prompt_request: Option<crate::prompt::Request>,
     pub(crate) prompt_open: bool,
     pub(crate) prompt_cancel: bool,
-    pending_hud_nudge: Option<PendingHudNudge>,
 }
 
 /// A point blip kept on an entity: moved to it on every hook call.
@@ -176,18 +175,6 @@ struct PendingVehiclePhysics {
     since: u64,
 }
 
-/// Pending `$1` reversal for a zero-net-change transaction used to refresh the wallet HUD
-/// after a bank balance write.
-#[derive(Clone, Copy)]
-struct PendingHudNudge {
-    ped: usize,
-    slot: u32,
-    revert_delta: i32,
-    due_ms: u64,
-}
-
-const WALLET_HUD_NUDGE_MS: u64 = 350;
-
 impl State {
     pub(crate) fn with_model_wait(ms: u64) -> Self {
         let mut s = Self::default();
@@ -231,20 +218,6 @@ impl State {
             }
             now.saturating_sub(p.since) < VEHICLE_PHYSICS_WAIT_MS
         });
-        if let Some(nudge) = self.pending_hud_nudge {
-            if now >= nudge.due_ms {
-                self.pending_hud_nudge = None;
-                if Pool::Peds.slot_of(nudge.ped) == Some(nudge.slot) {
-                    // SAFETY: slot check proves the ped is still live.
-                    unsafe {
-                        let inv = engine::inventory(nudge.ped);
-                        if inv != 0 {
-                            crate::wallet::finish_hud_nudge(inv, nudge.revert_delta);
-                        }
-                    }
-                }
-            }
-        }
         self.arming.retain(|a| {
             if Pool::Peds.slot_of(a.ped) != Some(a.slot) {
                 return false;
@@ -1103,50 +1076,25 @@ impl Player<'_> {
         unsafe { crate::wallet::take_pocket_cash(inv, amount) }
     }
 
-    fn schedule_wallet_hud_nudge(&self, inv: usize) {
-        let mut state = self.state.borrow_mut();
-        if let Some(existing) = state.pending_hud_nudge.as_mut() {
-            if existing.ped == self.ptr && existing.slot == self.slot {
-                existing.due_ms = self.now + WALLET_HUD_NUDGE_MS;
-                return;
-            }
-        }
-        // SAFETY: caller verified `inv` belongs to the live player ped.
-        if let Some(revert_delta) = unsafe { crate::wallet::start_hud_nudge(inv) } {
-            state.pending_hud_nudge = Some(PendingHudNudge {
-                ped: self.ptr,
-                slot: self.slot,
-                revert_delta,
-                due_ms: self.now + WALLET_HUD_NUDGE_MS,
-            });
-        }
-    }
-
     /// Adds up to `amount` to the player's bank account (clamped to [`crate::wallet::BANK_CAP`]).
     pub fn add_bank(&self, amount: u64) -> Result<(i64, i64)> {
         let inv = self.wallet_inventory()?;
         // SAFETY: `wallet_inventory` verified a live ped inventory.
-        let res = unsafe { crate::wallet::add_bank(inv, amount) }?;
-        self.schedule_wallet_hud_nudge(inv);
-        Ok(res)
+        unsafe { crate::wallet::add_bank(inv, amount) }
     }
 
     /// Takes up to `amount` from the player's bank account (keeping at least `$1` per stack).
     pub fn take_bank(&self, amount: u64) -> Result<(i64, i64)> {
         let inv = self.wallet_inventory()?;
         // SAFETY: `wallet_inventory` verified a live ped inventory.
-        let res = unsafe { crate::wallet::take_bank(inv, amount) }?;
-        self.schedule_wallet_hud_nudge(inv);
-        Ok(res)
+        unsafe { crate::wallet::take_bank(inv, amount) }
     }
 
     /// Sets the player's bank account balance toward `target` (`1..=BANK_CAP`).
     pub fn set_bank(&self, target: u64) -> Result<(i64, i64)> {
         let inv = self.wallet_inventory()?;
         // SAFETY: `wallet_inventory` verified a live ped inventory.
-        let res = unsafe { crate::wallet::set_bank(inv, target) }?;
-        self.schedule_wallet_hud_nudge(inv);
-        Ok(res)
+        unsafe { crate::wallet::set_bank(inv, target) }
     }
 
     fn keep(&self, f: impl FnOnce(&mut Abilities)) {
