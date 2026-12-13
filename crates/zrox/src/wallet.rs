@@ -334,25 +334,44 @@ mod imp {
         Ok(())
     }
 
+    unsafe fn read_bank_buckets(inv: usize) -> (u64, u64) {
+        let main_cnt =
+            engine::container_item_count(inv, CURRENCY_CASH_HASH, BUCKET_BANK).max(0) as u64;
+        let alt_cnt =
+            engine::container_item_count(inv, CURRENCY_CASH_HASH, BUCKET_BANK_ALT).max(0) as u64;
+        (main_cnt, alt_cnt)
+    }
+
     pub unsafe fn add_bank(inv: usize, amount: u64) -> Result<(i64, i64)> {
         if amount == 0 {
             return Err(Error::InvalidArgument("bank amount must be positive"));
         }
-        let before = read_balances()?.bank.max(0);
+        let (b1, b2) = read_bank_buckets(inv);
+        let before = if b1 > 0 || b2 > 0 {
+            b1.saturating_add(b2).min(BANK_CAP) as i64
+        } else {
+            read_balances().map(|b| b.bank.max(0)).unwrap_or(0)
+        };
         if before >= BANK_CAP as i64 {
             return Err(Error::Refused("bank balance is already at the $999,999,999 cap"));
         }
-        let add = (amount.min(BANK_CAP - before as u64)).min(u32::MAX as u64) as u32;
+        let add = amount.min(BANK_CAP - before as u64);
         if add == 0 {
             return Err(Error::Refused("bank balance is already at the $999,999,999 cap"));
         }
-        let ok = engine::give_items_in_container(inv, CURRENCY_CASH_HASH, add, BUCKET_BANK)
-            || engine::give_items_in_container(inv, CURRENCY_CASH_HASH, add, BUCKET_BANK_ALT);
+        let ok = engine::give_items_in_container(inv, CURRENCY_CASH_HASH, BUCKET_BANK, add)
+            || engine::give_items_in_container(inv, CURRENCY_CASH_HASH, BUCKET_BANK_ALT, add);
         if !ok {
             return Err(Error::Refused("the bank couldn't accept more money"));
         }
         let after = before.saturating_add(add as i64);
-        crate::log!("wallet: bank add +{} (queued), balance {} -> {}", add, before, after);
+        crate::log!(
+            "wallet: bank deposit +{} queued (before={}, buckets=({}, {}))",
+            add,
+            before,
+            b1,
+            b2
+        );
         Ok((before, after))
     }
 
@@ -360,66 +379,63 @@ mod imp {
         if amount == 0 {
             return Err(Error::InvalidArgument("bank amount must be positive"));
         }
-        let before = read_balances()?.bank.max(0);
-        let main_cnt = engine::container_item_count(inv, CURRENCY_CASH_HASH, BUCKET_BANK);
-        let alt_cnt = engine::container_item_count(inv, CURRENCY_CASH_HASH, BUCKET_BANK_ALT);
-        let want = amount.min(u32::MAX as u64) as u32;
-        let mut taken: u64 = 0;
-
-        let take_main = want.min(main_cnt);
-        if take_main > 0
-            && !engine::take_items_from_container(inv, CURRENCY_CASH_HASH, take_main, BUCKET_BANK)
-        {
-            return Err(Error::Refused("the bank refused the withdrawal"));
+        let (b1, b2) = read_bank_buckets(inv);
+        let before = b1.saturating_add(b2) as i64;
+        if before == 0 {
+            return Ok((0, 0));
         }
-        taken += take_main as u64;
+        let mut taken = 0u64;
 
-        let take_alt = (want - take_main).min(alt_cnt);
-        if take_alt > 0
-            && !engine::take_items_from_container(
-                inv,
-                CURRENCY_CASH_HASH,
-                take_alt,
-                BUCKET_BANK_ALT,
-            )
+        let t1 = amount.min(b1);
+        if t1 > 0 && engine::take_items_from_container(inv, CURRENCY_CASH_HASH, BUCKET_BANK, t1) {
+            taken += t1;
+        }
+
+        let t2 = amount.saturating_sub(taken).min(b2);
+        if t2 > 0
+            && engine::take_items_from_container(inv, CURRENCY_CASH_HASH, BUCKET_BANK_ALT, t2)
         {
-            if taken == 0 {
-                return Err(Error::Refused("the bank refused the withdrawal"));
-            }
-        } else {
-            taken += take_alt as u64;
+            taken += t2;
+        }
+
+        if taken == 0 {
+            return Err(Error::Refused("the bank refused the withdrawal"));
         }
 
         let after = before.saturating_sub(taken as i64);
         crate::log!(
-            "wallet: bank take -{} (main {}, alt {}), balance {} -> {}",
+            "wallet: bank withdrawal -{} queued (before={}, buckets=({}, {}))",
             taken,
-            main_cnt,
-            alt_cnt,
             before,
-            after
+            b1,
+            b2
         );
         Ok((before, after))
     }
 
     pub unsafe fn set_bank(inv: usize, target: u64) -> Result<(i64, i64)> {
-        let before = read_balances()?.bank.max(0);
-        let clamped = target.min(BANK_CAP) as i64;
+        let (b1, b2) = read_bank_buckets(inv);
+        let before = b1.saturating_add(b2);
+        let clamped = target.min(BANK_CAP);
         if clamped > before {
-            add_bank(inv, (clamped - before) as u64)
+            add_bank(inv, clamped - before)
         } else if clamped < before {
-            take_bank(inv, (before - clamped) as u64)
+            take_bank(inv, before - clamped)
         } else {
-            Ok((before, before))
+            Ok((before as i64, before as i64))
         }
     }
 
     fn read_pocket_cash_u64(inv: usize) -> u64 {
+        // SAFETY: caller provides a live inventory pointer.
+        let c = unsafe { engine::container_item_count(inv, CURRENCY_CASH_HASH, BUCKET_CASH) };
+        if c > 0 {
+            return c as u64;
+        }
         if let Ok(b) = read_balances() {
             return b.cash.max(0) as u64;
         }
-        // SAFETY: caller provides a live inventory pointer.
-        unsafe { engine::container_item_count(inv, CURRENCY_CASH_HASH, BUCKET_CASH) as u64 }
+        0
     }
 
     pub unsafe fn give_pocket_cash(inv: usize, amount: u32) -> Result<u32> {
@@ -434,7 +450,7 @@ mod imp {
         if add == 0 {
             return Err(Error::Refused("pocket cash is already at the $20,000 cap"));
         }
-        if engine::give_items_in_container(inv, CURRENCY_CASH_HASH, add, BUCKET_CASH)
+        if engine::give_items_in_container(inv, CURRENCY_CASH_HASH, BUCKET_CASH, add as u64)
             || (engine::item_def(CURRENCY_CASH_HASH).is_some()
                 && engine::give_items(inv, CURRENCY_CASH_HASH, add))
         {
@@ -459,7 +475,7 @@ mod imp {
         if take == 0 {
             return Ok(0);
         }
-        if engine::take_items_from_container(inv, CURRENCY_CASH_HASH, take, BUCKET_CASH)
+        if engine::take_items_from_container(inv, CURRENCY_CASH_HASH, BUCKET_CASH, take as u64)
             || engine::take_items(inv, CURRENCY_CASH_HASH, take)
         {
             Ok(take)

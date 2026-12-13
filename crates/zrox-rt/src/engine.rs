@@ -1948,7 +1948,11 @@ impl Drop for PlacementPlan {
 struct AlignedGuid([u64; 2]);
 
 unsafe fn finish_txn(obj: usize, mut txn: usize) -> bool {
-    if rd::<u32>(txn + inv::TXN_OP_COUNT) == 0 {
+    let none = rd::<u32>(game_addr(g::INV_TXN_NONE));
+    let mut txn_id = none;
+    if rd::<u32>(txn + inv::TXN_OP_COUNT) != 0 {
+        game_fn!(g::INV_SUBMIT_TXN, fn(usize, *mut u32, *mut usize))(obj, &mut txn_id, &mut txn);
+    } else {
         let vtable = rd::<usize>(txn);
         if plausible(vtable) {
             let dtor = rd::<usize>(vtable + 0x18);
@@ -1957,28 +1961,23 @@ unsafe fn finish_txn(obj: usize, mut txn: usize) -> bool {
                 dtor_fn(txn, 1);
             }
         }
-        return false;
     }
-    let mut id = 0u32;
-    game_fn!(g::INV_SUBMIT_TXN, fn(usize, *mut u32, *mut usize))(obj, &mut id, &mut txn);
-    txn != 0
+    txn_id != none
 }
 
 /// How many items of definition `item_hash` a specific `container_hash` holds.
 ///
 /// # Safety
 /// `inventory` must be a live inventory.
-pub unsafe fn container_item_count(inventory: usize, item_hash: u32, container_hash: u32) -> u32 {
+pub unsafe fn container_item_count(inventory: usize, item_hash: u32, container_hash: u32) -> i64 {
     if !plausible(inventory) {
         return 0;
     }
-    game_fn!(g::INV_CONTAINER_ITEM_COUNT, fn(usize, u32, u32, i32) -> i32)(
-        inventory + inv::QUERY,
+    game_fn!(g::INV_CONTAINER_ITEM_COUNT, fn(usize, u32, u32) -> i64)(
+        inventory,
         item_hash,
         container_hash,
-        0,
     )
-    .max(0) as u32
 }
 
 /// Queues `count` items of definition `hash` into `container_hash` using native placement lookup
@@ -1989,31 +1988,18 @@ pub unsafe fn container_item_count(inventory: usize, item_hash: u32, container_h
 pub unsafe fn give_items_in_container(
     inventory: usize,
     hash: u32,
-    count: u32,
     container_hash: u32,
+    count: u64,
 ) -> bool {
+    if count == 0 || count > i64::MAX as u64 {
+        return false;
+    }
     let obj = rd::<usize>(inventory + inv::TXN_OBJECT);
-    if !plausible(obj) || count == 0 {
+    if !plausible(obj) {
         return false;
     }
     let container_def = game_fn!(g::INV_GET_CONTAINER_DEF, fn(u32) -> usize)(container_hash);
     if !plausible(container_def) {
-        return false;
-    }
-    let mut plan = PlacementPlan::new_unlinked();
-    plan.entries = plan.inline.as_mut_ptr();
-    let ok = game_fn!(
-        g::INV_FIND_ADD_PLACEMENT,
-        fn(usize, *mut PlacementPlan, usize, u32, i64, u8) -> bool
-    )(
-        inventory + inv::QUERY,
-        &mut plan,
-        container_def,
-        hash,
-        count as i64,
-        0,
-    );
-    if !ok || plan.len == 0 || plan.entries.is_null() {
         return false;
     }
     let txn = game_fn!(g::INV_BEGIN_TXN, fn(usize, u32, u8, u8) -> usize)(
@@ -2022,48 +2008,67 @@ pub unsafe fn give_items_in_container(
         0,
         0,
     );
-    if txn == 0 {
+    if !plausible(txn) {
         return false;
     }
-    let default_guid = AlignedGuid(rd::<[u64; 2]>(game_addr(g::INV_ADD_OP_DEFAULT_GUID)));
-    let ctor = game_fn!(
-        g::INV_ADD_OP_CTOR,
-        fn(
-            *mut u8,
-            u32,
-            i64,
-            *const [u64; 2],
-            u32,
-            u8,
-            u32,
-            *const [u64; 2],
-            u64,
-            u8
-        )
+    let mut plan = PlacementPlan::new_unlinked();
+    plan.entries = plan.inline.as_mut_ptr();
+    let ok = game_fn!(
+        g::INV_FIND_ADD_PLACEMENT,
+        fn(usize, u32, i64, *mut PlacementPlan, usize, u64) -> bool
+    )(
+        obj,
+        hash,
+        count as i64,
+        &mut plan,
+        container_def,
+        0,
     );
-    let txn_add = game_fn!(g::INV_TXN_ADD_CREATE, fn(usize, *mut u8) -> bool);
-    let dtor = game_fn!(g::INV_ADD_OP_DTOR, fn(*mut u8));
-    for i in 0..(plan.len as usize) {
-        let entry = *plan.entries.add(i);
-        if entry.count <= 0 {
-            continue;
-        }
-        let parent_key = AlignedGuid(entry.parent_key);
-        let mut op = Block::<{ inv::ADD_OP_SIZE }>::new();
-        ctor(
-            op.ptr(),
-            hash,
-            entry.count,
-            &parent_key.0,
-            entry.slot_hash,
-            0,
-            g::ITEM_ADD_REASON,
-            &default_guid.0,
-            0,
-            1,
+    if ok && plan.len != 0 && plausible(plan.entries as usize) {
+        let default_guid = AlignedGuid(rd::<[u64; 2]>(game_addr(g::INV_ADD_OP_DEFAULT_GUID)));
+        let ctor = game_fn!(
+            g::INV_ADD_OP_CTOR,
+            fn(
+                *mut u8,
+                u32,
+                i64,
+                *const [u64; 2],
+                u32,
+                u8,
+                u32,
+                *const [u64; 2],
+                u64,
+                u8
+            )
         );
-        txn_add(txn, op.ptr());
-        dtor(op.ptr());
+        let txn_add = game_fn!(g::INV_TXN_ADD_CREATE, fn(usize, *mut u8, u8) -> bool);
+        let dtor = game_fn!(g::INV_ADD_OP_DTOR, fn(*mut u8));
+        for i in 0..(plan.len as usize) {
+            let entry = *plan.entries.add(i);
+            if entry.slot_hash == 0
+                || entry.parent_key[0] == 0
+                || entry.parent_key[1] == 0
+                || entry.count <= 0
+            {
+                continue;
+            }
+            let parent_key = AlignedGuid(entry.parent_key);
+            let mut op = Block::<{ inv::ADD_OP_SIZE }>::new();
+            ctor(
+                op.ptr(),
+                hash,
+                entry.count,
+                &parent_key.0,
+                entry.slot_hash,
+                0,
+                g::ITEM_ADD_REASON,
+                &default_guid.0,
+                0,
+                1,
+            );
+            txn_add(txn, op.ptr(), 0);
+            dtor(op.ptr());
+        }
     }
     finish_txn(obj, txn)
 }
@@ -2076,11 +2081,14 @@ pub unsafe fn give_items_in_container(
 pub unsafe fn take_items_from_container(
     inventory: usize,
     hash: u32,
-    count: u32,
     container_hash: u32,
+    count: u64,
 ) -> bool {
+    if count == 0 || count > i64::MAX as u64 {
+        return false;
+    }
     let obj = rd::<usize>(inventory + inv::TXN_OBJECT);
-    if !plausible(obj) || count == 0 {
+    if !plausible(obj) {
         return false;
     }
     let container_def = game_fn!(g::INV_GET_CONTAINER_DEF, fn(u32) -> usize)(container_hash);
@@ -2091,17 +2099,16 @@ pub unsafe fn take_items_from_container(
     plan.entries = plan.inline.as_mut_ptr();
     let ok = game_fn!(
         g::INV_FIND_REMOVE_PLACEMENT,
-        fn(usize, *mut PlacementPlan, usize, u32, i64, u32, u8) -> bool
+        fn(usize, u32, i64, *mut PlacementPlan, usize, u64) -> bool
     )(
-        inventory + inv::QUERY,
-        &mut plan,
-        container_def,
+        obj,
         hash,
         count as i64,
-        0,
+        &mut plan,
+        container_def,
         0,
     );
-    if !ok || plan.len == 0 || plan.entries.is_null() {
+    if !ok || plan.len == 0 || !plausible(plan.entries as usize) {
         return false;
     }
     let txn = game_fn!(g::INV_BEGIN_TXN, fn(usize, u32, u8, u8) -> usize)(
@@ -2110,13 +2117,19 @@ pub unsafe fn take_items_from_container(
         0,
         0,
     );
-    if txn == 0 {
+    if !plausible(txn) {
         return false;
     }
     let txn_remove = game_fn!(g::INV_TXN_REMOVE, fn(usize, *mut u8, u8) -> bool);
     for i in 0..(plan.len as usize) {
         let entry = *plan.entries.add(i);
-        if entry.count <= 0 {
+        if entry.slot_hash == 0
+            || entry.parent_key[0] == 0
+            || entry.parent_key[1] == 0
+            || entry.item_key[0] == 0
+            || entry.item_key[1] == 0
+            || entry.count <= 0
+        {
             continue;
         }
         let mut op = Block::<{ inv::REMOVE_OP_SIZE }>::new();
