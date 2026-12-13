@@ -102,14 +102,14 @@ mod imp {
         }
 
         // SAFETY: `is_readable` verified both ranges.
-        let (entry_match, neg_match) = unsafe {
+        let (entry_match, neg_match, entry_actual) = unsafe {
             let e = core::slice::from_raw_parts(entry_addr as *const u8, ENTRY_BYTES.len());
             let n = core::slice::from_raw_parts(neg_addr as *const u8, NEGATIVE_BYTES.len());
-            (e == ENTRY_BYTES, n == NEGATIVE_BYTES)
+            (e == ENTRY_BYTES, n == NEGATIVE_BYTES, e)
         };
         if !entry_match || !neg_match {
             crate::log!(
-                "focus_hook: signature mismatch (entry={entry_match}, neg={neg_match}) on image {base:#x}"
+                "focus_hook: signature mismatch (entry={entry_match}, neg={neg_match}) on image {base:#x}; entry={entry_actual:02x?}"
             );
             return Err(Error::Unsupported("focus meter signature mismatch"));
         }

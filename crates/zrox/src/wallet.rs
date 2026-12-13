@@ -250,26 +250,6 @@ mod imp {
         hud(b.total, b.cash, b.stash, b.bank);
     }
 
-    unsafe fn refresh_bank_hud(base: usize) -> i64 {
-        let cash = balance_fn(base, WALLET_LOCAL_CASH)();
-        let bank = balance_fn(base, WALLET_LOCAL_BANK)();
-        let stash = balance_fn(base, WALLET_LOCAL_STASH)();
-        let total = balance_fn(base, WALLET_LOCAL_TOTAL)();
-        post_wallet_hud(
-            base,
-            Balances {
-                cash,
-                bank,
-                stash,
-                total,
-            },
-        );
-        crate::log!(
-            "wallet: bank HUD update posted (cash={cash}, bank={bank}, stash={stash}, total={total})"
-        );
-        bank
-    }
-
     struct CollectedStacks {
         addrs: Vec<usize>,
         qtys: Vec<i64>,
@@ -367,7 +347,14 @@ mod imp {
         let next = plan_bank_stacks(&collected.qtys, before, target, false)
             .ok_or(Error::Failed("failed to plan bank balance update"))?;
         write_stacks(&collected.addrs, &collected.qtys, &next)?;
-        let after = refresh_bank_hud(base);
+        let after = balance_fn(base, WALLET_LOCAL_BANK)();
+        crate::log!(
+            "wallet: bank add stacks {:?} -> {:?}, balance {} -> {}",
+            collected.qtys,
+            next,
+            before,
+            after
+        );
         Ok((before, after))
     }
 
@@ -387,7 +374,14 @@ mod imp {
             ));
         }
         write_stacks(&collected.addrs, &collected.qtys, &next)?;
-        let after = refresh_bank_hud(base);
+        let after = balance_fn(base, WALLET_LOCAL_BANK)();
+        crate::log!(
+            "wallet: bank take stacks {:?} -> {:?}, balance {} -> {}",
+            collected.qtys,
+            next,
+            before,
+            after
+        );
         Ok((before, after))
     }
 
@@ -399,7 +393,14 @@ mod imp {
         let next = plan_bank_stacks(&collected.qtys, before, clamped, true)
             .ok_or(Error::Failed("failed to plan bank balance update"))?;
         write_stacks(&collected.addrs, &collected.qtys, &next)?;
-        let after = refresh_bank_hud(base);
+        let after = balance_fn(base, WALLET_LOCAL_BANK)();
+        crate::log!(
+            "wallet: bank set stacks {:?} -> {:?}, balance {} -> {}",
+            collected.qtys,
+            next,
+            before,
+            after
+        );
         Ok((before, after))
     }
 
@@ -453,6 +454,32 @@ mod imp {
             Err(Error::Refused("the wallet refused to give up the cash"))
         }
     }
+
+    /// Triggers a real `$1` pocket-cash inventory transaction so the game commits a wallet event
+    /// and redraws the top-right HUD (with in-game sound). Returns the inverse delta (`-1` or `+1`)
+    /// that must be applied a moment later so pocket cash net change is `$0`.
+    pub(crate) unsafe fn start_hud_nudge(inv: usize) -> Option<i32> {
+        let current = read_pocket_cash_u64(inv);
+        if current < POCKET_CASH_CAP
+            && engine::item_def(CURRENCY_CASH_HASH).is_some()
+            && engine::give_items(inv, CURRENCY_CASH_HASH, 1)
+        {
+            return Some(-1);
+        }
+        if current > 0 && engine::take_items(inv, CURRENCY_CASH_HASH, 1) {
+            return Some(1);
+        }
+        None
+    }
+
+    /// Reverses the `$1` transaction started by [`start_hud_nudge`].
+    pub(crate) unsafe fn finish_hud_nudge(inv: usize, revert_delta: i32) {
+        if revert_delta < 0 {
+            let _ = engine::take_items(inv, CURRENCY_CASH_HASH, 1);
+        } else if revert_delta > 0 {
+            let _ = engine::give_items(inv, CURRENCY_CASH_HASH, 1);
+        }
+    }
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -482,9 +509,16 @@ mod imp {
     pub unsafe fn take_pocket_cash(_inv: usize, _amount: u32) -> Result<u32> {
         Err(Error::Unsupported("wallet functions require Windows x86_64"))
     }
+
+    pub(crate) unsafe fn start_hud_nudge(_inv: usize) -> Option<i32> {
+        None
+    }
+
+    pub(crate) unsafe fn finish_hud_nudge(_inv: usize, _revert_delta: i32) {}
 }
 
 pub use imp::{add_bank, give_pocket_cash, read_balances, set_bank, take_bank, take_pocket_cash};
+pub(crate) use imp::{finish_hud_nudge, start_hud_nudge};
 
 #[cfg(test)]
 mod tests {
