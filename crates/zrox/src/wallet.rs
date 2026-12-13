@@ -30,11 +30,14 @@ const BUCKET_CASH: u32 = 0x96F2_DE61;
 #[allow(dead_code)]
 const BUCKET_BANK: u32 = 0x545A_A73A;
 #[allow(dead_code)]
+const BUCKET_BANK_ALT: u32 = 0x3CC9_BCDC;
+#[allow(dead_code)]
 const BUCKET_STASH: u32 = 0xA176_8710;
 
 /// Plans updated quantities across existing bank currency stacks so the resulting bank total
 /// reaches `target_total` (clamped to `0..=BANK_CAP`) while keeping at least `$1` in every stack
 /// so the game never deletes a currency item node.
+#[allow(dead_code)]
 pub(crate) fn plan_bank_stacks(
     stacks: &[i64],
     current_total: i64,
@@ -335,26 +338,21 @@ mod imp {
         if amount == 0 {
             return Err(Error::InvalidArgument("bank amount must be positive"));
         }
-        let base = ensure_sigs()?;
-        let collected = collect_stacks(base, inv, BUCKET_BANK)?;
-        let before = balance_fn(base, WALLET_LOCAL_BANK)();
+        let before = read_balances()?.bank.max(0);
         if before >= BANK_CAP as i64 {
             return Err(Error::Refused("bank balance is already at the $999,999,999 cap"));
         }
-        let target = before
-            .saturating_add(amount.min(BANK_CAP) as i64)
-            .min(BANK_CAP as i64);
-        let next = plan_bank_stacks(&collected.qtys, before, target, false)
-            .ok_or(Error::Failed("failed to plan bank balance update"))?;
-        write_stacks(&collected.addrs, &collected.qtys, &next)?;
-        let after = balance_fn(base, WALLET_LOCAL_BANK)();
-        crate::log!(
-            "wallet: bank add stacks {:?} -> {:?}, balance {} -> {}",
-            collected.qtys,
-            next,
-            before,
-            after
-        );
+        let add = (amount.min(BANK_CAP - before as u64)).min(u32::MAX as u64) as u32;
+        if add == 0 {
+            return Err(Error::Refused("bank balance is already at the $999,999,999 cap"));
+        }
+        let ok = engine::give_items_in_container(inv, CURRENCY_CASH_HASH, add, BUCKET_BANK)
+            || engine::give_items_in_container(inv, CURRENCY_CASH_HASH, add, BUCKET_BANK_ALT);
+        if !ok {
+            return Err(Error::Refused("the bank couldn't accept more money"));
+        }
+        let after = before.saturating_add(add as i64);
+        crate::log!("wallet: bank add +{} (queued), balance {} -> {}", add, before, after);
         Ok((before, after))
     }
 
@@ -362,23 +360,42 @@ mod imp {
         if amount == 0 {
             return Err(Error::InvalidArgument("bank amount must be positive"));
         }
-        let base = ensure_sigs()?;
-        let collected = collect_stacks(base, inv, BUCKET_BANK)?;
-        let before = balance_fn(base, WALLET_LOCAL_BANK)();
-        let target = before.saturating_sub(amount.min(BANK_CAP) as i64).max(1);
-        let next = plan_bank_stacks(&collected.qtys, before, target, true)
-            .ok_or(Error::Failed("failed to plan bank balance update"))?;
-        if next == collected.qtys {
-            return Err(Error::Refused(
-                "bank balance is already at minimum ($1 per stack)",
-            ));
+        let before = read_balances()?.bank.max(0);
+        let main_cnt = engine::container_item_count(inv, CURRENCY_CASH_HASH, BUCKET_BANK);
+        let alt_cnt = engine::container_item_count(inv, CURRENCY_CASH_HASH, BUCKET_BANK_ALT);
+        let want = amount.min(u32::MAX as u64) as u32;
+        let mut taken: u64 = 0;
+
+        let take_main = want.min(main_cnt);
+        if take_main > 0
+            && !engine::take_items_from_container(inv, CURRENCY_CASH_HASH, take_main, BUCKET_BANK)
+        {
+            return Err(Error::Refused("the bank refused the withdrawal"));
         }
-        write_stacks(&collected.addrs, &collected.qtys, &next)?;
-        let after = balance_fn(base, WALLET_LOCAL_BANK)();
+        taken += take_main as u64;
+
+        let take_alt = (want - take_main).min(alt_cnt);
+        if take_alt > 0
+            && !engine::take_items_from_container(
+                inv,
+                CURRENCY_CASH_HASH,
+                take_alt,
+                BUCKET_BANK_ALT,
+            )
+        {
+            if taken == 0 {
+                return Err(Error::Refused("the bank refused the withdrawal"));
+            }
+        } else {
+            taken += take_alt as u64;
+        }
+
+        let after = before.saturating_sub(taken as i64);
         crate::log!(
-            "wallet: bank take stacks {:?} -> {:?}, balance {} -> {}",
-            collected.qtys,
-            next,
+            "wallet: bank take -{} (main {}, alt {}), balance {} -> {}",
+            taken,
+            main_cnt,
+            alt_cnt,
             before,
             after
         );
@@ -386,22 +403,15 @@ mod imp {
     }
 
     pub unsafe fn set_bank(inv: usize, target: u64) -> Result<(i64, i64)> {
-        let base = ensure_sigs()?;
-        let collected = collect_stacks(base, inv, BUCKET_BANK)?;
-        let before = balance_fn(base, WALLET_LOCAL_BANK)();
-        let clamped = target.clamp(1, BANK_CAP) as i64;
-        let next = plan_bank_stacks(&collected.qtys, before, clamped, true)
-            .ok_or(Error::Failed("failed to plan bank balance update"))?;
-        write_stacks(&collected.addrs, &collected.qtys, &next)?;
-        let after = balance_fn(base, WALLET_LOCAL_BANK)();
-        crate::log!(
-            "wallet: bank set stacks {:?} -> {:?}, balance {} -> {}",
-            collected.qtys,
-            next,
-            before,
-            after
-        );
-        Ok((before, after))
+        let before = read_balances()?.bank.max(0);
+        let clamped = target.min(BANK_CAP) as i64;
+        if clamped > before {
+            add_bank(inv, (clamped - before) as u64)
+        } else if clamped < before {
+            take_bank(inv, (before - clamped) as u64)
+        } else {
+            Ok((before, before))
+        }
     }
 
     fn read_pocket_cash_u64(inv: usize) -> u64 {
@@ -409,7 +419,7 @@ mod imp {
             return b.cash.max(0) as u64;
         }
         // SAFETY: caller provides a live inventory pointer.
-        unsafe { engine::item_count(inv, CURRENCY_CASH_HASH) as u64 }
+        unsafe { engine::container_item_count(inv, CURRENCY_CASH_HASH, BUCKET_CASH) as u64 }
     }
 
     pub unsafe fn give_pocket_cash(inv: usize, amount: u32) -> Result<u32> {
@@ -424,8 +434,9 @@ mod imp {
         if add == 0 {
             return Err(Error::Refused("pocket cash is already at the $20,000 cap"));
         }
-        if engine::item_def(CURRENCY_CASH_HASH).is_some()
-            && engine::give_items(inv, CURRENCY_CASH_HASH, add)
+        if engine::give_items_in_container(inv, CURRENCY_CASH_HASH, add, BUCKET_CASH)
+            || (engine::item_def(CURRENCY_CASH_HASH).is_some()
+                && engine::give_items(inv, CURRENCY_CASH_HASH, add))
         {
             return Ok(add);
         }
@@ -448,7 +459,9 @@ mod imp {
         if take == 0 {
             return Ok(0);
         }
-        if engine::take_items(inv, CURRENCY_CASH_HASH, take) {
+        if engine::take_items_from_container(inv, CURRENCY_CASH_HASH, take, BUCKET_CASH)
+            || engine::take_items(inv, CURRENCY_CASH_HASH, take)
+        {
             Ok(take)
         } else {
             Err(Error::Refused("the wallet refused to give up the cash"))

@@ -1895,6 +1895,240 @@ pub unsafe fn take_items(inventory: usize, hash: u32, count: u32) -> bool {
     txn != none
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PlacementEntry {
+    parent_key: [u64; 2],
+    item_key: [u64; 2],
+    count: i64,
+    _unk28: u64,
+    slot_hash: u32,
+    _pad34: u32,
+}
+const _: () = assert!(core::mem::size_of::<PlacementEntry>() == inv::PLACEMENT_ENTRY_SIZE);
+
+#[repr(C)]
+struct PlacementPlan {
+    cap: u32,
+    len: u32,
+    entries: *mut PlacementEntry,
+    inline: [PlacementEntry; 4],
+}
+const _: () = assert!(core::mem::size_of::<PlacementPlan>() == 0xF0);
+
+impl PlacementPlan {
+    fn new_unlinked() -> Self {
+        Self {
+            cap: 4,
+            len: 0,
+            entries: core::ptr::null_mut(),
+            inline: [PlacementEntry {
+                parent_key: [0; 2],
+                item_key: [0; 2],
+                count: 0,
+                _unk28: 0,
+                slot_hash: 0,
+                _pad34: 0,
+            }; 4],
+        }
+    }
+}
+
+impl Drop for PlacementPlan {
+    fn drop(&mut self) {
+        if !self.entries.is_null() && !core::ptr::eq(self.entries, self.inline.as_ptr()) {
+            unsafe {
+                game_fn!(g::GAME_FREE, fn(usize))(self.entries as usize);
+            }
+        }
+    }
+}
+
+#[repr(C, align(16))]
+struct AlignedGuid([u64; 2]);
+
+unsafe fn finish_txn(obj: usize, mut txn: usize) -> bool {
+    if rd::<u32>(txn + inv::TXN_OP_COUNT) == 0 {
+        let vtable = rd::<usize>(txn);
+        if plausible(vtable) {
+            let dtor = rd::<usize>(vtable + 0x18);
+            if plausible(dtor) {
+                let dtor_fn: unsafe extern "C" fn(usize, i32) = core::mem::transmute(dtor);
+                dtor_fn(txn, 1);
+            }
+        }
+        return false;
+    }
+    let mut id = 0u32;
+    game_fn!(g::INV_SUBMIT_TXN, fn(usize, *mut u32, *mut usize))(obj, &mut id, &mut txn);
+    txn != 0
+}
+
+/// How many items of definition `item_hash` a specific `container_hash` holds.
+///
+/// # Safety
+/// `inventory` must be a live inventory.
+pub unsafe fn container_item_count(inventory: usize, item_hash: u32, container_hash: u32) -> u32 {
+    if !plausible(inventory) {
+        return 0;
+    }
+    game_fn!(g::INV_CONTAINER_ITEM_COUNT, fn(usize, u32, u32, i32) -> i32)(
+        inventory + inv::QUERY,
+        item_hash,
+        container_hash,
+        0,
+    )
+    .max(0) as u32
+}
+
+/// Queues `count` items of definition `hash` into `container_hash` using native placement lookup
+/// and transaction submission.
+///
+/// # Safety
+/// `inventory` must be a live inventory and `hash` / `container_hash` valid definitions.
+pub unsafe fn give_items_in_container(
+    inventory: usize,
+    hash: u32,
+    count: u32,
+    container_hash: u32,
+) -> bool {
+    let obj = rd::<usize>(inventory + inv::TXN_OBJECT);
+    if !plausible(obj) || count == 0 {
+        return false;
+    }
+    let container_def = game_fn!(g::INV_GET_CONTAINER_DEF, fn(u32) -> usize)(container_hash);
+    if !plausible(container_def) {
+        return false;
+    }
+    let mut plan = PlacementPlan::new_unlinked();
+    plan.entries = plan.inline.as_mut_ptr();
+    let ok = game_fn!(
+        g::INV_FIND_ADD_PLACEMENT,
+        fn(usize, *mut PlacementPlan, usize, u32, i64, u8) -> bool
+    )(
+        inventory + inv::QUERY,
+        &mut plan,
+        container_def,
+        hash,
+        count as i64,
+        0,
+    );
+    if !ok || plan.len == 0 || plan.entries.is_null() {
+        return false;
+    }
+    let txn = game_fn!(g::INV_BEGIN_TXN, fn(usize, u32, u8, u8) -> usize)(
+        obj,
+        g::ITEM_ADD_REASON,
+        0,
+        0,
+    );
+    if txn == 0 {
+        return false;
+    }
+    let default_guid = AlignedGuid(rd::<[u64; 2]>(game_addr(g::INV_ADD_OP_DEFAULT_GUID)));
+    let ctor = game_fn!(
+        g::INV_ADD_OP_CTOR,
+        fn(
+            *mut u8,
+            u32,
+            i64,
+            *const [u64; 2],
+            u32,
+            u8,
+            u32,
+            *const [u64; 2],
+            u64,
+            u8
+        )
+    );
+    let txn_add = game_fn!(g::INV_TXN_ADD_CREATE, fn(usize, *mut u8) -> bool);
+    let dtor = game_fn!(g::INV_ADD_OP_DTOR, fn(*mut u8));
+    for i in 0..(plan.len as usize) {
+        let entry = *plan.entries.add(i);
+        if entry.count <= 0 {
+            continue;
+        }
+        let parent_key = AlignedGuid(entry.parent_key);
+        let mut op = Block::<{ inv::ADD_OP_SIZE }>::new();
+        ctor(
+            op.ptr(),
+            hash,
+            entry.count,
+            &parent_key.0,
+            entry.slot_hash,
+            0,
+            g::ITEM_ADD_REASON,
+            &default_guid.0,
+            0,
+            1,
+        );
+        txn_add(txn, op.ptr());
+        dtor(op.ptr());
+    }
+    finish_txn(obj, txn)
+}
+
+/// Queues removal of `count` items of definition `hash` from `container_hash` using native
+/// placement lookup and transaction submission.
+///
+/// # Safety
+/// `inventory` must be a live inventory and `hash` / `container_hash` valid definitions.
+pub unsafe fn take_items_from_container(
+    inventory: usize,
+    hash: u32,
+    count: u32,
+    container_hash: u32,
+) -> bool {
+    let obj = rd::<usize>(inventory + inv::TXN_OBJECT);
+    if !plausible(obj) || count == 0 {
+        return false;
+    }
+    let container_def = game_fn!(g::INV_GET_CONTAINER_DEF, fn(u32) -> usize)(container_hash);
+    if !plausible(container_def) {
+        return false;
+    }
+    let mut plan = PlacementPlan::new_unlinked();
+    plan.entries = plan.inline.as_mut_ptr();
+    let ok = game_fn!(
+        g::INV_FIND_REMOVE_PLACEMENT,
+        fn(usize, *mut PlacementPlan, usize, u32, i64, u32, u8) -> bool
+    )(
+        inventory + inv::QUERY,
+        &mut plan,
+        container_def,
+        hash,
+        count as i64,
+        0,
+        0,
+    );
+    if !ok || plan.len == 0 || plan.entries.is_null() {
+        return false;
+    }
+    let txn = game_fn!(g::INV_BEGIN_TXN, fn(usize, u32, u8, u8) -> usize)(
+        obj,
+        g::ITEM_REMOVE_REASON,
+        0,
+        0,
+    );
+    if txn == 0 {
+        return false;
+    }
+    let txn_remove = game_fn!(g::INV_TXN_REMOVE, fn(usize, *mut u8, u8) -> bool);
+    for i in 0..(plan.len as usize) {
+        let entry = *plan.entries.add(i);
+        if entry.count <= 0 {
+            continue;
+        }
+        let mut op = Block::<{ inv::REMOVE_OP_SIZE }>::new();
+        op.put(inv::REMOVE_OP_REASON, g::ITEM_REMOVE_REASON);
+        op.put(inv::REMOVE_OP_KEY, entry.item_key);
+        op.put(inv::REMOVE_OP_COUNT, entry.count);
+        op.put(inv::REMOVE_OP_HASH, hash);
+        txn_remove(txn, op.ptr(), 0);
+    }
+    finish_txn(obj, txn)
+}
+
 /// The definition hashes of every item in an inventory (each once), read from its item map.
 ///
 /// # Safety

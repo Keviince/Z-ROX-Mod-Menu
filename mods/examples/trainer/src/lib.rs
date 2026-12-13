@@ -730,6 +730,12 @@ fn report_wallet_err(g: &Game<'_>, err: Error) {
         Error::Refused(msg) if msg.contains("minimum") => {
             say(g, "银行账户已处于最低安全余额");
         }
+        Error::Refused(msg) if msg.contains("couldn't accept more money") => {
+            say(g, "银行账户无法存入更多资金，请确认角色已完全进入游戏");
+        }
+        Error::Refused(msg) if msg.contains("refused the withdrawal") => {
+            say(g, "银行账户拒绝了本次扣款请求，请确认角色已完全进入游戏");
+        }
         Error::NotFound => say(g, "暂未找到该资金槽位，请确认已进入剧情存档"),
         Error::NotReady => say(g, "角色背包尚未就绪，请稍后再试"),
         Error::Unsupported(_) => say(g, "当前游戏版本暂不支持该钱包底层读写"),
@@ -872,13 +878,9 @@ impl TrainerMenu {
         Page::new(MONEY_CASH, title, rows)
     }
 
-    fn refresh_bank_title(&self, g: &Game<'_>, menu: &mut Menu) {
+    fn refresh_bank_title_val(&self, menu: &mut Menu, amount: i64) {
         if let Some(p) = menu.page_mut() {
-            let (_, bank) = self.read_cash_and_bank(g);
-            p.title = match bank {
-                Some(b) => alloc::format!("银行账户 ({})", fmt_money(b)),
-                None => String::from("银行账户 (BuckMe)"),
-            };
+            p.title = alloc::format!("银行账户 ({})", fmt_money(amount));
         }
     }
 
@@ -905,7 +907,7 @@ impl TrainerMenu {
         );
         rows.extend(BANK_REMOVE_AMOUNTS.iter().map(|(label, _)| {
             Row::action(alloc::format!("银行扣除 {label}"))
-                .description("从银行账户扣除对应资金（各资金槽至少保留 $1）。")
+                .description("从银行账户扣除对应资金。")
         }));
         rows.push(
             Row::action("重置银行余额为 $100,000")
@@ -1241,16 +1243,17 @@ impl MenuHandler for TrainerMenu {
             Event::Selected { page: MONEY_BANK, row } if row < BANK_ADD_AMOUNTS.len() => {
                 let (_, amount) = BANK_ADD_AMOUNTS[row];
                 match g.player()?.add_bank(amount) {
-                    Ok((_, after)) => {
+                    Ok((before, after)) => {
+                        let diff = (after - before).max(0);
                         say(
                             g,
                             &alloc::format!(
                                 "银行存入 +{}，当前余额 {}",
-                                fmt_money(amount as i64),
+                                fmt_money(diff),
                                 fmt_money(after)
                             ),
                         );
-                        self.refresh_bank_title(g, menu);
+                        self.refresh_bank_title_val(menu, after);
                     }
                     Err(e) => report_wallet_err(g, e),
                 }
@@ -1259,7 +1262,7 @@ impl MenuHandler for TrainerMenu {
                 match g.player()?.set_bank(zrox::wallet::BANK_CAP) {
                     Ok((_, after)) => {
                         say(g, &alloc::format!("银行账户已设满：{}", fmt_money(after)));
-                        self.refresh_bank_title(g, menu);
+                        self.refresh_bank_title_val(menu, after);
                     }
                     Err(e) => report_wallet_err(g, e),
                 }
@@ -1271,15 +1274,19 @@ impl MenuHandler for TrainerMenu {
                 match g.player()?.take_bank(amount) {
                     Ok((before, after)) => {
                         let diff = (before - after).max(0);
-                        say(
-                            g,
-                            &alloc::format!(
-                                "银行扣除 -{}，当前余额 {}",
-                                fmt_money(diff),
-                                fmt_money(after)
-                            ),
-                        );
-                        self.refresh_bank_title(g, menu);
+                        if diff == 0 {
+                            say(g, "银行账户内没有可扣除的存款");
+                        } else {
+                            say(
+                                g,
+                                &alloc::format!(
+                                    "银行扣除 -{}，当前余额 {}",
+                                    fmt_money(diff),
+                                    fmt_money(after)
+                                ),
+                            );
+                        }
+                        self.refresh_bank_title_val(menu, after);
                     }
                     Err(e) => report_wallet_err(g, e),
                 }
@@ -1288,7 +1295,7 @@ impl MenuHandler for TrainerMenu {
                 match g.player()?.set_bank(100_000) {
                     Ok((_, after)) => {
                         say(g, &alloc::format!("银行账户已重置为 {}", fmt_money(after)));
-                        self.refresh_bank_title(g, menu);
+                        self.refresh_bank_title_val(menu, after);
                     }
                     Err(e) => report_wallet_err(g, e),
                 }
