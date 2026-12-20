@@ -37,6 +37,8 @@ pub enum Input {
     Char(char),
     /// Deletes the last character of the search field, or goes back if it is empty.
     Erase,
+    /// Adds or removes the highlighted row in favorites (`Tab`, `Numpad*`, or gamepad `Y`).
+    Favorite,
 }
 
 impl Input {
@@ -51,6 +53,7 @@ impl Input {
             Key::Enter | Key::Numpad5 | Key::Clear | Key::Right | Key::Numpad6 => Input::Select,
             Key::Escape | Key::Numpad0 | Key::Insert | Key::Left | Key::Numpad4 => Input::Back,
             Key::Backspace => Input::Erase,
+            Key::Tab | Key::NumpadMultiply => Input::Favorite,
             Key::Space => Input::Char(' '),
             Key::Minus if shift => Input::Char('_'),
             Key::Minus | Key::NumpadSubtract => Input::Char('-'),
@@ -181,6 +184,8 @@ pub enum Event {
     Toggled { page: u32, row: usize, on: bool },
     /// The search text of a page changed; the owner updates its rows with [`Page::set_rows`].
     Search { page: u32, text: String },
+    /// The player toggled favorite on the highlighted row (`page` id, row index).
+    Favorite { page: u32, row: usize },
     /// The menu was closed.
     Closed,
 }
@@ -236,6 +241,14 @@ impl Menu {
         self.pages.last_mut()
     }
 
+    pub fn depth(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub fn page_at_mut(&mut self, index: usize) -> Option<&mut Page> {
+        self.pages.get_mut(index)
+    }
+
     /// Applies one input.
     pub fn input(&mut self, input: Input) -> Option<Event> {
         let page = self.pages.last_mut()?;
@@ -276,6 +289,9 @@ impl Menu {
             Input::Back | Input::Erase => {
                 self.pages.pop();
                 return (!self.is_open()).then_some(Event::Closed);
+            }
+            Input::Favorite if n > 0 => {
+                return Some(Event::Favorite { page: page.id, row: page.selected });
             }
             _ => return None,
         }
@@ -436,5 +452,18 @@ mod tests {
         assert_eq!(m.input(Input::Select), None);
         assert_eq!(m.input(Input::Down), None);
         assert!(!m.is_open() && m.view().is_none());
+    }
+
+    #[test]
+    fn favorite_keys_and_event() {
+        assert_eq!(Input::from_key(Key::Tab, false), Some(Input::Favorite));
+        assert_eq!(Input::from_key(Key::NumpadMultiply, false), Some(Input::Favorite));
+        let mut m = Menu::new();
+        m.open(Page::new(7, "Main", rows(3)));
+        m.input(Input::Down);
+        assert_eq!(m.input(Input::Favorite), Some(Event::Favorite { page: 7, row: 1 }));
+        assert_eq!(m.depth(), 1);
+        assert!(m.page_at_mut(0).is_some());
+        assert!(m.page_at_mut(1).is_none());
     }
 }

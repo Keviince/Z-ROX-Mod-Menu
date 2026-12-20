@@ -18,19 +18,20 @@
 //! Blocking uses a **500 ms auto-expiring `GetTickCount64` watchdog** (`SUPPRESS_UNTIL_MS`), so
 //! closing the menu, pausing, loading, or unloading immediately restores normal gameplay controls.
 
-pub(crate) const PAD_UP: u8 = 1;
-pub(crate) const PAD_DOWN: u8 = 2;
-pub(crate) const PAD_LEFT: u8 = 4;
-pub(crate) const PAD_A: u8 = 8;
-pub(crate) const PAD_B: u8 = 16;
-pub(crate) const PAD_LB: u8 = 32;
-pub(crate) const PAD_RB: u8 = 64;
-pub(crate) const PAD_RIGHT: u8 = 128;
+pub(crate) const PAD_UP: u16 = 1;
+pub(crate) const PAD_DOWN: u16 = 2;
+pub(crate) const PAD_LEFT: u16 = 4;
+pub(crate) const PAD_A: u16 = 8;
+pub(crate) const PAD_B: u16 = 16;
+pub(crate) const PAD_LB: u16 = 32;
+pub(crate) const PAD_RB: u16 = 64;
+pub(crate) const PAD_RIGHT: u16 = 128;
+pub(crate) const PAD_Y: u16 = 256;
 
 /// Maps `GameInputGamepadButtons` bits to Z-ROX menu button flags.
 #[inline]
-pub(crate) fn map_gi_buttons(b: u32) -> u8 {
-    let mut out = 0u8;
+pub(crate) fn map_gi_buttons(b: u32) -> u16 {
+    let mut out = 0u16;
     if b & 0x0040 != 0 {
         out |= PAD_UP;
     }
@@ -48,6 +49,9 @@ pub(crate) fn map_gi_buttons(b: u32) -> u8 {
     }
     if b & 0x0008 != 0 {
         out |= PAD_B;
+    }
+    if b & 0x0020 != 0 {
+        out |= PAD_Y;
     }
     if b & 0x0400 != 0 {
         out |= PAD_LB;
@@ -70,7 +74,7 @@ mod imp {
     use super::*;
     use alloc::vec::Vec;
     use core::ffi::c_void;
-    use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use zrox_rt::hooks::{self, ChainCallSite, ChainHandle};
     use zrox_rt::{sys, win32};
 
@@ -130,8 +134,8 @@ mod imp {
     static LAST_GI_SCAN_MS: AtomicU64 = AtomicU64::new(0);
     static ACTIVE_CALLS: AtomicU32 = AtomicU32::new(0);
 
-    static HOOKED_PAD_BITS: AtomicU8 = AtomicU8::new(0);
-    static GI_PAD_BITS: AtomicU8 = AtomicU8::new(0);
+    static HOOKED_PAD_BITS: AtomicU16 = AtomicU16::new(0);
+    static GI_PAD_BITS: AtomicU16 = AtomicU16::new(0);
     static ACTIVE_DEVICE: AtomicUsize = AtomicUsize::new(0);
 
     static PREV_BUTTON: [AtomicUsize; 14] = [const { AtomicUsize::new(0) }; 14];
@@ -179,7 +183,7 @@ mod imp {
     }
 
     #[inline]
-    fn menu_bit_and_fallback_vk(button_idx: u32) -> Option<(u8, i32)> {
+    fn menu_bit_and_fallback_vk(button_idx: u32) -> Option<(u16, i32)> {
         match button_idx {
             0x2 => Some((PAD_LB, b'Q' as i32)),
             0x3 => Some((PAD_RB, b'E' as i32)),
@@ -1029,7 +1033,7 @@ mod imp {
         has_pad_blocker()
     }
 
-    pub fn menu_buttons() -> u8 {
+    pub fn menu_buttons() -> u16 {
         if win32::is_available() && win32::focused_window().is_none() {
             return 0;
         }
@@ -1091,7 +1095,7 @@ mod imp {
         false
     }
     pub fn set_suppress(_on: bool) {}
-    pub fn menu_buttons() -> u8 {
+    pub fn menu_buttons() -> u16 {
         0
     }
 }
@@ -1111,6 +1115,7 @@ mod tests {
         assert_eq!(map_gi_buttons(0x0040 | 0x0080), PAD_UP | PAD_DOWN);
         assert_eq!(map_gi_buttons(0x0100 | 0x0200), PAD_LEFT | PAD_RIGHT);
         assert_eq!(map_gi_buttons(0x0004 | 0x0008), PAD_A | PAD_B);
+        assert_eq!(map_gi_buttons(0x0020), PAD_Y);
         assert_eq!(map_gi_buttons(0x0400 | 0x0800), PAD_LB | PAD_RB);
         // Unmapped bits (e.g., Menu/View/LS/RS) should not map to menu nav bits.
         assert_eq!(map_gi_buttons(0x3003), 0);

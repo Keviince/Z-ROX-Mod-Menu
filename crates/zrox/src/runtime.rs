@@ -1096,29 +1096,31 @@ impl KeyRepeat {
 static XINPUT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 use crate::controls::Control;
-use crate::pad_hook::{PAD_A, PAD_B, PAD_DOWN, PAD_LB, PAD_LEFT, PAD_RB, PAD_RIGHT, PAD_UP};
+use crate::pad_hook::{PAD_A, PAD_B, PAD_DOWN, PAD_LB, PAD_LEFT, PAD_RB, PAD_RIGHT, PAD_UP, PAD_Y};
 
 /// The controller buttons the menu reads, each by any of the controls the game names it with.
-const PAD_CONTROLS: [(u8, [Control; 2]); 8] = [
+const PAD_CONTROLS: [(u16, [Control; 2]); 9] = [
     (PAD_UP, [Control::named("INPUT_FRONTEND_UP"), Control::named("INPUT_SCRIPT_PAD_UP")]),
     (PAD_DOWN, [Control::named("INPUT_FRONTEND_DOWN"), Control::named("INPUT_SCRIPT_PAD_DOWN")]),
     (PAD_LEFT, [Control::named("INPUT_FRONTEND_LEFT"), Control::named("INPUT_SCRIPT_PAD_LEFT")]),
     (PAD_RIGHT, [Control::named("INPUT_FRONTEND_RIGHT"), Control::named("INPUT_SCRIPT_PAD_RIGHT")]),
     (PAD_A, [Control::named("INPUT_FRONTEND_ACCEPT"), Control::named("INPUT_SCRIPT_RDOWN")]),
     (PAD_B, [Control::named("INPUT_FRONTEND_CANCEL"), Control::named("INPUT_SCRIPT_RRIGHT")]),
+    (PAD_Y, [Control::named("INPUT_FRONTEND_Y"), Control::named("INPUT_SCRIPT_RUP")]),
     (PAD_LB, [Control::named("INPUT_FRONTEND_LB"), Control::named("INPUT_SCRIPT_LB")]),
     (PAD_RB, [Control::named("INPUT_FRONTEND_RB"), Control::named("INPUT_SCRIPT_RB")]),
 ];
 
-/// Fallback control block when hardware/GameInput hooks are unavailable: D-pad, A, B, LB/RB,
+/// Fallback control block when hardware/GameInput hooks are unavailable: D-pad, A, B, Y, LB/RB,
 /// Phone, HUD, and Jump only (called with `also_related = false`, never disabling movement).
-const PAD_BLOCKED: [Control; 18] = [
+const PAD_BLOCKED: [Control; 20] = [
     Control::named("INPUT_FRONTEND_UP"),
     Control::named("INPUT_FRONTEND_DOWN"),
     Control::named("INPUT_FRONTEND_LEFT"),
     Control::named("INPUT_FRONTEND_RIGHT"),
     Control::named("INPUT_FRONTEND_ACCEPT"),
     Control::named("INPUT_FRONTEND_CANCEL"),
+    Control::named("INPUT_FRONTEND_Y"),
     Control::named("INPUT_FRONTEND_LB"),
     Control::named("INPUT_FRONTEND_RB"),
     Control::named("INPUT_SCRIPT_PAD_UP"),
@@ -1127,13 +1129,14 @@ const PAD_BLOCKED: [Control; 18] = [
     Control::named("INPUT_SCRIPT_PAD_RIGHT"),
     Control::named("INPUT_SCRIPT_RDOWN"),
     Control::named("INPUT_SCRIPT_RRIGHT"),
+    Control::named("INPUT_SCRIPT_RUP"),
     Control::named("INPUT_PHONE"),
     Control::named("INPUT_HUD_SPECIAL"),
     Control::named("INPUT_MULTIPLAYER_INFO"),
     Control::named("INPUT_JUMP"),
 ];
 
-fn xinput_menu_buttons(now: u64) -> Option<u8> {
+fn xinput_menu_buttons(now: u64) -> Option<u16> {
     let raw = zrox_rt::win32::xinput_buttons(now)?;
     let map = [
         (0x0001u16, PAD_UP),
@@ -1144,11 +1147,12 @@ fn xinput_menu_buttons(now: u64) -> Option<u8> {
         (0x0200u16, PAD_RB),
         (0x1000u16, PAD_A),
         (0x2000u16, PAD_B),
+        (0x8000u16, PAD_Y),
     ];
     Some(map.iter().filter(|&&(xi, _)| raw & xi != 0).fold(0, |all, &(_, m)| all | m))
 }
 
-fn mask_keyboard_standins(mut held: u8, table: &impl KeyState) -> u8 {
+fn mask_keyboard_standins(mut held: u16, table: &impl KeyState) -> u16 {
     let typed = [
         (PAD_UP, table.is_down(Key::Up)),
         (PAD_DOWN, table.is_down(Key::Down)),
@@ -1156,6 +1160,7 @@ fn mask_keyboard_standins(mut held: u8, table: &impl KeyState) -> u8 {
         (PAD_RIGHT, table.is_down(Key::Right)),
         (PAD_A, table.is_down(Key::Enter)),
         (PAD_B, table.is_down(Key::Backspace) || table.is_down(Key::Escape)),
+        (PAD_Y, table.is_down(Key::Tab)),
     ];
     for (bit, down) in typed {
         if down {
@@ -1167,7 +1172,7 @@ fn mask_keyboard_standins(mut held: u8, table: &impl KeyState) -> u8 {
 
 /// The menu buttons held now. A button whose keyboard stand-in key is down is left out: with no
 /// controller connected the keyboard is a pad too, and the menu already reads those keys.
-fn pad_buttons(table: &impl KeyState) -> u8 {
+fn pad_buttons(table: &impl KeyState) -> u16 {
     let mut held = 0;
     for (bit, controls) in PAD_CONTROLS {
         if controls.iter().any(|&c| crate::controls::held_raw(c)) {
@@ -1215,7 +1220,7 @@ mod pad_share {
     }
 
     /// The menu buttons held on the host's pads (GameInput bits to the menu's).
-    pub fn menu_buttons(page: usize) -> u8 {
+    pub fn menu_buttons(page: usize) -> u16 {
         let b = word(page, BUTTONS).load(Ordering::Acquire);
         let map = [
             (0x40, super::PAD_UP),
@@ -1224,6 +1229,7 @@ mod pad_share {
             (0x200, super::PAD_RIGHT),
             (0x4, super::PAD_A),
             (0x8, super::PAD_B),
+            (0x20, super::PAD_Y),
             (0x400, super::PAD_LB),
             (0x800, super::PAD_RB),
         ];
@@ -1240,8 +1246,8 @@ mod pad_share {
 /// Edges and repeats of the controller's menu buttons.
 #[derive(Default)]
 struct PadMenu {
-    prev: u8,
-    ignore_held: u8,
+    prev: u16,
+    ignore_held: u16,
     repeat_at: u64,
     /// Whether the blocking was logged since the menu opened.
     blocking: bool,
@@ -1252,7 +1258,7 @@ struct PadMenu {
 impl PadMenu {
     /// Whether RB + D-pad left was just pressed (open or close), and the menu keys the buttons
     /// mean while the menu is open (holding up/down/LB/RB repeats).
-    fn poll(&mut self, held: u8, now: u64, open: bool) -> (bool, Vec<Key>) {
+    fn poll(&mut self, held: u16, now: u64, open: bool) -> (bool, Vec<Key>) {
         self.ignore_held &= held;
         let eff_held = held & !self.ignore_held;
         let down = held & !self.prev;
@@ -1268,7 +1274,7 @@ impl PadMenu {
             return (false, keys);
         }
         let repeatable = PAD_UP | PAD_DOWN | PAD_LB | PAD_RB;
-        let active_repeat = repeatable & if held & PAD_LEFT != 0 { !PAD_RB } else { u8::MAX };
+        let active_repeat = repeatable & if held & PAD_LEFT != 0 { !PAD_RB } else { u16::MAX };
         if down & active_repeat != 0 {
             if down & PAD_UP != 0 {
                 keys.push(Key::Up);
@@ -1301,6 +1307,9 @@ impl PadMenu {
         }
         if down & PAD_B != 0 || (down & PAD_LEFT != 0 && held & PAD_RB == 0) {
             keys.push(Key::Escape);
+        }
+        if down & PAD_Y != 0 {
+            keys.push(Key::Tab);
         }
         (false, keys)
     }
@@ -1513,6 +1522,7 @@ mod tests {
         );
         assert_eq!(pad.poll(PAD_RIGHT, 600, true), (false, vec![Key::Enter]));
         assert_eq!(pad.poll(PAD_LEFT, 620, true), (false, vec![Key::Escape]));
+        assert_eq!(pad.poll(PAD_Y, 630, true), (false, vec![Key::Tab]));
         assert_eq!(pad.poll(PAD_LEFT | PAD_RB, 640, true), (true, vec![]));
     }
 

@@ -63,7 +63,7 @@ impl Prompt {
                 Some((row == OK_ROW).then(|| self.text.clone()))
             }
             Event::Closed => Some(None),
-            Event::Toggled { .. } => None,
+            Event::Toggled { .. } | Event::Favorite { .. } => None,
         }
     }
 

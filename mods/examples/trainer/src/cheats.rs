@@ -120,9 +120,9 @@ static DAMAGE_WEAPON: AtomicU32 = AtomicU32::new(0);
 static REVEAL_AT: AtomicU32 = AtomicU32::new(0);
 static REVEALING: AtomicU32 = AtomicU32::new(0);
 
-/// Main-page rows this module adds first: "First person view" and "Unstuck".
-pub const MAIN_FPS: usize = 0;
-pub const MAIN_UNSTUCK: usize = 7;
+/// Main-page rows this module adds: "First person view" and "Unstuck".
+pub const MAIN_FPS: usize = 1;
+pub const MAIN_UNSTUCK: usize = 8;
 
 // ---- Pages ----
 pub const STEALTH: u32 = 20;
@@ -735,7 +735,34 @@ impl Cheats {
         }
     }
 
-    fn title(page: u32) -> &'static str {
+    pub fn is_cheat_page(page: u32) -> bool {
+        (STEALTH..=PRESET_PAGE).contains(&page)
+    }
+
+    pub fn sub_target(page: u32, row: usize) -> Option<u32> {
+        match Self::items(page).and_then(|i| i.get(row)) {
+            Some(&Item::Sub(next, _, _)) => Some(next),
+            _ => None,
+        }
+    }
+
+    pub fn row_for_item(&self, g: &Game<'_>, page: u32, row: usize) -> Option<Row> {
+        self.page(g, page).rows.into_iter().nth(row)
+    }
+
+    pub fn main_sub_desc(page: u32) -> &'static str {
+        match page {
+            STEALTH => "全员无视、关闭警方派遣、帮派友好、设置通缉等级。",
+            PLAYER2 => "无限护甲、无限屏气、武器套装、伤害倍率、视觉与镜头。",
+            VEHICLE2 => "无限油量、自动点火、防爆胎、加速倍率、无重力、载具改装。",
+            WORLD2 => "设置具体时间、触发闪电、显示全地图。",
+            TELEPORT => "向前传送、保存位置、预设地点传送。",
+            CODES => "各处密码锁与保险箱密码速查。",
+            _ => "",
+        }
+    }
+
+    pub fn title(page: u32) -> &'static str {
         match page {
             STEALTH => "潜行与通缉",
             PLAYER2 => "角色增强",
@@ -754,7 +781,7 @@ impl Cheats {
         }
     }
 
-    fn page(&self, _g: &Game<'_>, page: u32) -> Page {
+    pub fn page(&self, _g: &Game<'_>, page: u32) -> Page {
         let rows: Vec<Row> = match Self::items(page) {
             Some(items) => items
                 .iter()

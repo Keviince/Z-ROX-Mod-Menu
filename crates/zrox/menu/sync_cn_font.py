@@ -19,6 +19,7 @@ MENU_HX = MENU_DIR / "Menu.hx"
 DEFAULT_SCAN_FILES = [
     REPO_ROOT / "mods/examples/trainer/src/lib.rs",
     REPO_ROOT / "mods/examples/trainer/src/cheats.rs",
+    REPO_ROOT / "mods/examples/trainer/src/favorites.rs",
     MENU_HX,
     REPO_ROOT / "crates/zrox/src/runtime.rs",
     REPO_ROOT / "crates/zrox/src/catalog.rs",
@@ -50,6 +51,7 @@ def base_codepoints() -> set[int]:
             0x201D,  # ”
             0x2026,  # …
             0x203A,  # ›
+            0x2605,  # ★
             0x3000,  # Ideographic space
             0x3001,  # 、
             0x3002,  # 。
